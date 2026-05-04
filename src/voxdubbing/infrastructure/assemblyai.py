@@ -45,6 +45,7 @@ class AssemblyAISpeechAnalyzer:
         self._enable_sentiment_analysis = settings.assemblyai_enable_sentiment_analysis
         self._poll_interval_seconds = settings.assemblyai_poll_interval_seconds
         self._speakers_expected = settings.assemblyai_speakers_expected
+        self._prompt = settings.assemblyai_prompt
         self._timeout_seconds = settings.translation_timeout_seconds
 
     def analyze(self, audio_path: Path, *, language_code: str | None = None) -> AssemblyAISpeechResult:
@@ -75,6 +76,8 @@ class AssemblyAISpeechAnalyzer:
         }
         if self._speakers_expected is not None:
             payload["speakers_expected"] = self._speakers_expected
+        if self._prompt:
+            payload["prompt"] = self._prompt
         if self._language_detection:
             payload["language_detection"] = True
         elif language_code:
@@ -169,6 +172,7 @@ class AssemblyAITranscriber:
         self._base_url = settings.assemblyai_api_base_url.rstrip("/")
         self._speech_models = settings.assemblyai_speech_models
         self._language_detection = settings.assemblyai_language_detection
+        self._prompt = settings.assemblyai_prompt
         self._poll_interval_seconds = settings.assemblyai_poll_interval_seconds
         self._timeout_seconds = settings.translation_timeout_seconds
 
@@ -219,6 +223,8 @@ class AssemblyAITranscriber:
             "speaker_labels": False,
             "sentiment_analysis": False,
         }
+        if self._prompt:
+            payload["prompt"] = self._prompt
         if self._language_detection:
             payload["language_detection"] = True
         elif language_code:

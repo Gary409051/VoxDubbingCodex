@@ -37,6 +37,7 @@ from voxdubbing.infrastructure.diarization_review import (
     load_latest_json_asset,
 )
 from voxdubbing.infrastructure.expression import LocalExpressionAnalyzer
+from voxdubbing.infrastructure.fish_audio_models import FishAudioModelCatalogClient
 from voxdubbing.infrastructure.fish_audio_speech import FishAudioSpeechAnalyzer
 from voxdubbing.infrastructure.enrichment import enrich_canonical_job_understanding
 from voxdubbing.infrastructure.media import FFmpegAudioExtractor, build_stub_wav_bytes
@@ -78,6 +79,7 @@ from voxdubbing.infrastructure.translation import (
     build_translator,
 )
 from voxdubbing.infrastructure.voice_onboarding import VoiceOnboarder, build_voice_onboarder
+from voxdubbing.infrastructure.voice_engines import resolve_tts_engine_name
 
 
 LOGGER = logging.getLogger(__name__)
@@ -1144,6 +1146,18 @@ class DemoPipelineWorker:
         canonical_job = load_job_with_pipeline_context(session, task.job_id)
         if canonical_job is not None:
             enriched = enrich_canonical_job_understanding(build_canonical_job_understanding(canonical_job))
+            fish_model_catalog = None
+            if resolve_tts_engine_name(self.settings) == "fish_audio" and not self.settings.fish_audio_reference_ids:
+                try:
+                    fish_model_catalog = FishAudioModelCatalogClient(self.settings).list_models(
+                        target_language=job.target_language,
+                    )
+                except Exception as exc:
+                    fish_model_catalog = None
+                    run.metadata_json = {
+                        **dict(run.metadata_json or {}),
+                        "fish_audio_catalog_warning": str(exc),
+                    }
             planned_assignments = assign_speaker_voice_profiles(
                 enriched,
                 settings=self.settings,
@@ -1151,6 +1165,7 @@ class DemoPipelineWorker:
                     speaker.speaker_id: dict(speaker.metadata_json.get("voice_profile") or {})
                     for speaker in speakers
                 },
+                fish_model_catalog=fish_model_catalog,
             )
             for speaker in speakers:
                 assignment = planned_assignments.get(speaker.speaker_id)
@@ -1688,12 +1703,29 @@ class DemoPipelineWorker:
             tts_segments,
             overlap_gain_reduction=self.settings.mix_overlap_gain_reduction,
         )
+        mix_background_uri = background_audio.uri if background_audio is not None else source_audio.uri
+        mix_background_gain = self.settings.mix_background_gain
+        mix_diagnostics: dict[str, Any] = {
+            "mode": "static",
+            "background_gain": round(mix_background_gain, 4),
+        }
+        if tts_segments:
+            calibration = self.media_composer.calibrate_mix_levels(
+                reference_source_audio_uri=source_audio.uri,
+                background_audio_uri=mix_background_uri,
+                segment_audio_inputs=mix_inputs,
+                background_gain=self.settings.mix_background_gain,
+                tts_gain=self.settings.mix_tts_gain,
+            )
+            mix_inputs = calibration.segment_audio_inputs
+            mix_background_gain = calibration.background_gain
+            mix_diagnostics = calibration.diagnostics
 
         artifact = self.media_composer.mix_segment_audio(
             job_id=task.job_id,
-            source_audio_uri=(background_audio.uri if background_audio is not None else source_audio.uri),
+            source_audio_uri=mix_background_uri,
             segment_audio_inputs=mix_inputs,
-            background_gain=self.settings.mix_background_gain,
+            background_gain=mix_background_gain,
             tts_gain=self.settings.mix_tts_gain,
             ducking_enabled=self.settings.mix_ducking_enabled,
             ducking_threshold=self.settings.mix_ducking_threshold,
@@ -1714,6 +1746,8 @@ class DemoPipelineWorker:
                     "overlap_segment_count": overlap_segment_count,
                     "ducking_enabled": self.settings.mix_ducking_enabled,
                     "background_source": "background_audio" if background_audio is not None else "source_audio",
+                    "mix_calibration": mix_diagnostics,
+                    "background_gain": round(mix_background_gain, 4),
                 },
             )
         )

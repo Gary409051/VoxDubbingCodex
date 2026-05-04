@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import statistics
 import shutil
 import subprocess
 import wave
@@ -26,6 +27,14 @@ class SegmentMixInput:
     uri: str
     offset_seconds: float
     gain: float = 1.0
+    reference_end_seconds: float | None = None
+
+
+@dataclass(frozen=True)
+class MixCalibrationPlan:
+    segment_audio_inputs: list[SegmentMixInput]
+    background_gain: float
+    diagnostics: dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -90,6 +99,78 @@ class FFmpegMediaComposer:
         )
         subprocess.run(command, check=True, capture_output=True, text=True)
         return RenderArtifact(path=output_path, uri=self._storage.path_to_uri(output_path))
+
+    def calibrate_mix_levels(
+        self,
+        *,
+        reference_source_audio_uri: str,
+        background_audio_uri: str,
+        segment_audio_inputs: list[SegmentMixInput],
+        background_gain: float,
+        tts_gain: float,
+    ) -> MixCalibrationPlan:
+        reference_source_audio_path = self._storage.uri_to_path(reference_source_audio_uri)
+        background_audio_path = self._storage.uri_to_path(background_audio_uri)
+
+        calibrated_inputs: list[SegmentMixInput] = []
+        segment_diagnostics: list[dict[str, Any]] = []
+        for item in segment_audio_inputs:
+            tts_audio_path = self._storage.uri_to_path(item.uri)
+            reference_end_seconds = item.reference_end_seconds
+            if reference_end_seconds is None or reference_end_seconds <= item.offset_seconds:
+                reference_end_seconds = item.offset_seconds + probe_duration_seconds(tts_audio_path)
+
+            source_metrics = _measure_audio_window_metrics(
+                reference_source_audio_path,
+                start_seconds=item.offset_seconds,
+                end_seconds=reference_end_seconds,
+            )
+            dubbed_metrics = _measure_audio_window_metrics(tts_audio_path)
+
+            target_foreground_rms = source_metrics["active_rms"] or source_metrics["rms"]
+            dubbed_foreground_rms = dubbed_metrics["active_rms"] or dubbed_metrics["rms"]
+            calibration_multiplier = 1.0
+            if target_foreground_rms > 0.0 and dubbed_foreground_rms > 0.0:
+                baseline_output_rms = max(dubbed_foreground_rms * max(tts_gain * item.gain, 1e-6), 1e-6)
+                calibration_multiplier = _clamp(target_foreground_rms / baseline_output_rms, 0.45, 2.25)
+
+            calibrated_inputs.append(
+                SegmentMixInput(
+                    uri=item.uri,
+                    offset_seconds=item.offset_seconds,
+                    gain=round(item.gain * calibration_multiplier, 4),
+                    reference_end_seconds=reference_end_seconds,
+                )
+            )
+            segment_diagnostics.append(
+                {
+                    "uri": item.uri,
+                    "start_seconds": round(item.offset_seconds, 3),
+                    "end_seconds": round(reference_end_seconds, 3),
+                    "source_active_rms": round(source_metrics["active_rms"], 4),
+                    "dubbed_active_rms": round(dubbed_metrics["active_rms"], 4),
+                    "source_rms": round(source_metrics["rms"], 4),
+                    "dubbed_rms": round(dubbed_metrics["rms"], 4),
+                    "calibration_multiplier": round(calibration_multiplier, 4),
+                    "effective_output_gain": round(tts_gain * item.gain * calibration_multiplier, 4),
+                }
+            )
+
+        calibrated_background_gain, background_diagnostics = _estimate_background_gain(
+            reference_source_audio_path=reference_source_audio_path,
+            background_audio_path=background_audio_path,
+            segment_audio_inputs=calibrated_inputs,
+            fallback_gain=background_gain,
+        )
+        return MixCalibrationPlan(
+            segment_audio_inputs=calibrated_inputs,
+            background_gain=calibrated_background_gain,
+            diagnostics={
+                "segment_count": len(calibrated_inputs),
+                "segment_levels": segment_diagnostics,
+                "background": background_diagnostics,
+            },
+        )
 
     def extract_background_bed(
         self,
@@ -170,7 +251,7 @@ class FFmpegMediaComposer:
             or trailing_pause_seconds > 0.01
         )
         if requires_timing_render:
-            _align_phrase_chunks(
+            chunk_strategy = _align_phrase_chunks(
                 ffmpeg_path=self._ffmpeg_path,
                 input_audio_path=input_audio_path,
                 output_path=output_path,
@@ -189,6 +270,7 @@ class FFmpegMediaComposer:
             shutil.copyfile(input_audio_path, output_path)
             applied_stretch_ratio = 1.0
             alignment_strategy = "fit-evaluate-preserve-waveform"
+            chunk_strategy = "preserve-waveform"
         final_duration = probe_duration_seconds(output_path)
         fit_delta_seconds = final_duration - target_duration
         fit_ratio = final_duration / target_duration if target_duration > 0 else 1.0
@@ -206,6 +288,7 @@ class FFmpegMediaComposer:
             "trailing_pause_seconds": round(trailing_pause_seconds, 3),
             "phrase_count": len(phrase_plan),
             "phrase_mode": "multi" if len(phrase_plan) > 1 else "single",
+            "phrase_chunk_strategy": chunk_strategy,
             "duration_delta_seconds": round(fit_delta_seconds, 3),
             "duration_fit_ratio": round(fit_ratio, 4),
             "fit_status": fit_status,
@@ -487,22 +570,13 @@ def _align_phrase_chunks(
     source_duration: float,
     leading_pause_seconds: float,
     trailing_pause_seconds: float,
-) -> None:
+) -> str:
     parent = output_path.parent
-    total_weight = sum(max(len(re.sub(r"\s+", "", chunk.text)), 1) for chunk in phrase_plan) or len(phrase_plan)
-    boundaries: list[tuple[float, float]] = []
-    cursor = 0.0
-    for index, chunk in enumerate(phrase_plan):
-        weight = max(len(re.sub(r"\s+", "", chunk.text)), 1)
-        remaining = max(source_duration - cursor, 0.0)
-        if index == len(phrase_plan) - 1:
-            chunk_source_duration = remaining
-        else:
-            chunk_source_duration = source_duration * (weight / total_weight)
-            chunk_source_duration = min(chunk_source_duration, remaining)
-        boundaries.append((cursor, max(chunk_source_duration, 0.01)))
-        cursor += chunk_source_duration
-        total_weight -= weight
+    boundaries, chunk_strategy = _build_tts_chunk_boundaries(
+        input_audio_path=input_audio_path,
+        phrase_plan=phrase_plan,
+        source_duration=source_duration,
+    )
 
     chunks_pcm: list[tuple[array, int]] = []
     for index, (chunk, (start_seconds, duration_seconds)) in enumerate(zip(phrase_plan, boundaries, strict=False)):
@@ -572,6 +646,214 @@ def _align_phrase_chunks(
         combined.extend(array("h", [0] * int(round(trailing_pause_seconds * sample_rate))))
 
     _write_pcm_mono(output_path, combined, sample_rate)
+    return chunk_strategy
+
+
+def _build_tts_chunk_boundaries(
+    *,
+    input_audio_path: Path,
+    phrase_plan: list[PhraseTimingChunk],
+    source_duration: float,
+) -> tuple[list[tuple[float, float]], str]:
+    silence_spans = _detect_tts_speech_spans(input_audio_path)
+    if silence_spans:
+        matched, chunk_strategy = _match_detected_spans_to_phrase_plan(
+            silence_spans,
+            phrase_plan=phrase_plan,
+        )
+        if matched:
+            return matched, chunk_strategy
+    return _build_proportional_chunk_boundaries(phrase_plan=phrase_plan, source_duration=source_duration), "proportional-fallback"
+
+
+def _build_proportional_chunk_boundaries(
+    *,
+    phrase_plan: list[PhraseTimingChunk],
+    source_duration: float,
+) -> list[tuple[float, float]]:
+    total_weight = sum(max(len(re.sub(r"\s+", "", chunk.text)), 1) for chunk in phrase_plan) or len(phrase_plan)
+    boundaries: list[tuple[float, float]] = []
+    cursor = 0.0
+    for index, chunk in enumerate(phrase_plan):
+        weight = max(len(re.sub(r"\s+", "", chunk.text)), 1)
+        remaining = max(source_duration - cursor, 0.0)
+        if index == len(phrase_plan) - 1:
+            chunk_source_duration = remaining
+        else:
+            chunk_source_duration = source_duration * (weight / total_weight)
+            chunk_source_duration = min(chunk_source_duration, remaining)
+        boundaries.append((cursor, max(chunk_source_duration, 0.01)))
+        cursor += chunk_source_duration
+        total_weight -= weight
+    return boundaries
+
+
+def _detect_tts_speech_spans(input_audio_path: Path) -> list[tuple[float, float]]:
+    samples, sample_rate = _load_pcm_mono(input_audio_path)
+    if not samples:
+        return []
+    frame_size = max(1, int(round(sample_rate * 0.02)))
+    silence_min_frames = max(2, int(round(0.08 / 0.02)))
+    rms_values: list[float] = []
+    for start in range(0, len(samples), frame_size):
+        frame = samples[start : start + frame_size]
+        if not frame:
+            continue
+        rms = math.sqrt(sum(sample * sample for sample in frame) / len(frame))
+        rms_values.append(rms)
+    if not rms_values:
+        return []
+    peak_rms = max(rms_values)
+    dynamic_threshold = max(180.0, peak_rms * 0.12)
+    active_frames = [rms >= dynamic_threshold for rms in rms_values]
+    spans: list[tuple[int, int]] = []
+    start_frame: int | None = None
+    for index, is_active in enumerate(active_frames):
+        if is_active and start_frame is None:
+            start_frame = index
+        elif not is_active and start_frame is not None:
+            spans.append((start_frame, index))
+            start_frame = None
+    if start_frame is not None:
+        spans.append((start_frame, len(active_frames)))
+    if not spans:
+        return [(0.0, len(samples) / sample_rate)]
+
+    merged_spans: list[tuple[int, int]] = [spans[0]]
+    for start, end in spans[1:]:
+        previous_start, previous_end = merged_spans[-1]
+        if start - previous_end < silence_min_frames:
+            merged_spans[-1] = (previous_start, end)
+            continue
+        merged_spans.append((start, end))
+    return [
+        (round(start * frame_size / sample_rate, 6), round(min(len(samples), end * frame_size) / sample_rate, 6))
+        for start, end in merged_spans
+    ]
+
+
+def _rebalance_detected_spans(
+    spans: list[tuple[float, float]],
+    *,
+    desired_count: int,
+) -> list[tuple[float, float]]:
+    if not spans:
+        return []
+    if desired_count <= 1:
+        return [(spans[0][0], spans[-1][1] - spans[0][0])]
+    if len(spans) == desired_count:
+        return [(start, max(0.01, end - start)) for start, end in spans]
+
+    groups: list[list[tuple[float, float]]] = [[] for _ in range(desired_count)]
+    for index, span in enumerate(spans):
+        target_index = min(desired_count - 1, math.floor(index * desired_count / len(spans)))
+        groups[target_index].append(span)
+
+    rebalanced: list[tuple[float, float]] = []
+    for group in groups:
+        if not group:
+            continue
+        start = group[0][0]
+        end = group[-1][1]
+        rebalanced.append((start, max(0.01, end - start)))
+    return rebalanced
+
+
+def _match_detected_spans_to_phrase_plan(
+    spans: list[tuple[float, float]],
+    *,
+    phrase_plan: list[PhraseTimingChunk],
+) -> tuple[list[tuple[float, float]], str]:
+    desired_count = max(1, len(phrase_plan))
+    if not spans:
+        return [], "proportional-fallback"
+    if len(spans) == desired_count:
+        return [(start, max(0.01, end - start)) for start, end in spans], "tts-silence-detected-exact"
+    if len(spans) > desired_count:
+        merged = _merge_detected_spans_by_phrase_targets(spans, phrase_plan=phrase_plan)
+        if merged:
+            return merged, "tts-silence-detected-merged"
+    envelope_start = spans[0][0]
+    envelope_end = spans[-1][1]
+    envelope_duration = max(0.01, envelope_end - envelope_start)
+    split = _build_detected_envelope_boundaries(
+        phrase_plan=phrase_plan,
+        start_seconds=envelope_start,
+        duration_seconds=envelope_duration,
+    )
+    if split:
+        return split, "tts-detected-envelope-split"
+    return _rebalance_detected_spans(spans, desired_count=desired_count), "tts-silence-detected-rebalanced"
+
+
+def _merge_detected_spans_by_phrase_targets(
+    spans: list[tuple[float, float]],
+    *,
+    phrase_plan: list[PhraseTimingChunk],
+) -> list[tuple[float, float]]:
+    desired_count = max(1, len(phrase_plan))
+    if len(spans) <= desired_count:
+        return [(start, max(0.01, end - start)) for start, end in spans]
+
+    span_durations = [max(0.01, end - start) for start, end in spans]
+    total_detected = sum(span_durations) or float(len(span_durations))
+    target_weights = [max(0.05, chunk.target_speech_seconds) for chunk in phrase_plan]
+    total_target = sum(target_weights) or float(desired_count)
+
+    cumulative_detected = 0.0
+    cumulative_target = 0.0
+    current_span_index = 0
+    merged: list[tuple[float, float]] = []
+    for group_index in range(desired_count - 1):
+        cumulative_target += target_weights[group_index]
+        desired_detected = total_detected * (cumulative_target / total_target)
+        remaining_groups = desired_count - group_index - 1
+        minimum_split = current_span_index + 1
+        maximum_split = len(spans) - remaining_groups
+        best_split = minimum_split
+        running_duration = cumulative_detected
+        best_error = float("inf")
+        for split in range(minimum_split, maximum_split + 1):
+            running_duration += span_durations[split - 1]
+            error = abs(running_duration - desired_detected)
+            if error < best_error:
+                best_error = error
+                best_split = split
+        start = spans[current_span_index][0]
+        end = spans[best_split - 1][1]
+        merged.append((start, max(0.01, end - start)))
+        cumulative_detected = sum(span_durations[:best_split])
+        current_span_index = best_split
+
+    start = spans[current_span_index][0]
+    end = spans[-1][1]
+    merged.append((start, max(0.01, end - start)))
+    return merged
+
+
+def _build_detected_envelope_boundaries(
+    *,
+    phrase_plan: list[PhraseTimingChunk],
+    start_seconds: float,
+    duration_seconds: float,
+) -> list[tuple[float, float]]:
+    total_weight = sum(max(chunk.target_speech_seconds, 0.05) for chunk in phrase_plan) or float(len(phrase_plan))
+    boundaries: list[tuple[float, float]] = []
+    cursor = start_seconds
+    remaining_duration = max(0.01, duration_seconds)
+    remaining_weight = total_weight
+    for index, chunk in enumerate(phrase_plan):
+        weight = max(chunk.target_speech_seconds, 0.05)
+        if index == len(phrase_plan) - 1:
+            chunk_duration = remaining_duration
+        else:
+            chunk_duration = duration_seconds * (weight / remaining_weight)
+            chunk_duration = min(max(0.01, chunk_duration), remaining_duration)
+        boundaries.append((cursor, max(0.01, chunk_duration)))
+        cursor += chunk_duration
+        remaining_duration = max(0.01, (start_seconds + duration_seconds) - cursor)
+        remaining_weight -= weight
+    return boundaries
 
 
 def _load_pcm_mono(path: Path) -> tuple[array, int]:
@@ -621,6 +903,124 @@ def _write_pcm_mono(path: Path, samples: array, sample_rate: int) -> None:
         handle.writeframes(samples.tobytes())
 
 
+def _measure_audio_window_metrics(
+    path: Path,
+    *,
+    start_seconds: float = 0.0,
+    end_seconds: float | None = None,
+) -> dict[str, float]:
+    samples, sample_rate = _load_pcm_mono(path)
+    if not samples:
+        return {"duration_seconds": 0.0, "rms": 0.0, "active_rms": 0.0, "peak_rms": 0.0}
+
+    start_index = max(0, int(round(start_seconds * sample_rate)))
+    end_index = len(samples) if end_seconds is None else min(len(samples), int(round(end_seconds * sample_rate)))
+    if end_index <= start_index:
+        return {"duration_seconds": 0.0, "rms": 0.0, "active_rms": 0.0, "peak_rms": 0.0}
+
+    window = samples[start_index:end_index]
+    normalized = [sample / 32768.0 for sample in window]
+    if not normalized:
+        return {"duration_seconds": 0.0, "rms": 0.0, "active_rms": 0.0, "peak_rms": 0.0}
+
+    rms = math.sqrt(sum(sample * sample for sample in normalized) / len(normalized))
+    peak_rms = max(abs(sample) for sample in normalized)
+
+    frame_size = max(1, int(round(sample_rate * 0.02)))
+    frame_rms: list[float] = []
+    for frame_start in range(0, len(normalized), frame_size):
+        frame = normalized[frame_start : frame_start + frame_size]
+        if not frame:
+            continue
+        frame_rms.append(math.sqrt(sum(sample * sample for sample in frame) / len(frame)))
+    if not frame_rms:
+        active_rms = rms
+    else:
+        threshold = max(0.01, max(frame_rms) * 0.2)
+        active_frames = [value for value in frame_rms if value >= threshold]
+        active_rms = statistics.mean(active_frames) if active_frames else rms
+
+    return {
+        "duration_seconds": (end_index - start_index) / sample_rate,
+        "rms": rms,
+        "active_rms": active_rms,
+        "peak_rms": peak_rms,
+    }
+
+
+def _merge_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if not intervals:
+        return []
+    ordered = sorted(intervals)
+    merged = [ordered[0]]
+    for start, end in ordered[1:]:
+        previous_start, previous_end = merged[-1]
+        if start <= previous_end:
+            merged[-1] = (previous_start, max(previous_end, end))
+            continue
+        merged.append((start, end))
+    return merged
+
+
+def _estimate_background_gain(
+    *,
+    reference_source_audio_path: Path,
+    background_audio_path: Path,
+    segment_audio_inputs: list[SegmentMixInput],
+    fallback_gain: float,
+) -> tuple[float, dict[str, Any]]:
+    source_duration = probe_duration_seconds(reference_source_audio_path)
+    speech_intervals = _merge_intervals(
+        [
+            (
+                max(0.0, item.offset_seconds),
+                max(item.offset_seconds, item.reference_end_seconds or item.offset_seconds),
+            )
+            for item in segment_audio_inputs
+        ]
+    )
+    non_speech_windows: list[tuple[float, float]] = []
+    cursor = 0.0
+    for start, end in speech_intervals:
+        if start - cursor >= 0.35:
+            non_speech_windows.append((cursor, start))
+        cursor = max(cursor, end)
+    if source_duration - cursor >= 0.35:
+        non_speech_windows.append((cursor, source_duration))
+
+    candidate_ratios: list[float] = []
+    for start, end in non_speech_windows:
+        source_metrics = _measure_audio_window_metrics(
+            reference_source_audio_path,
+            start_seconds=start,
+            end_seconds=end,
+        )
+        background_metrics = _measure_audio_window_metrics(
+            background_audio_path,
+            start_seconds=start,
+            end_seconds=end,
+        )
+        if source_metrics["rms"] <= 0.0 or background_metrics["rms"] <= 0.0:
+            continue
+        ratio = source_metrics["rms"] / background_metrics["rms"]
+        candidate_ratios.append(_clamp(ratio, 0.1, 2.5))
+
+    if not candidate_ratios:
+        return fallback_gain, {
+            "mode": "fallback",
+            "window_count": 0,
+            "applied_gain": round(fallback_gain, 4),
+        }
+
+    estimated_gain = _clamp(statistics.median(candidate_ratios), 0.1, 2.5)
+    return estimated_gain, {
+        "mode": "measured-nonspeech",
+        "window_count": len(candidate_ratios),
+        "candidate_ratios": [round(value, 4) for value in candidate_ratios],
+        "applied_gain": round(estimated_gain, 4),
+    }
+
+
 def build_overlap_aware_mix_inputs(
     segments: list[tuple[str, float, float]],
     *,
@@ -640,6 +1040,7 @@ def build_overlap_aware_mix_inputs(
                 uri=uri,
                 offset_seconds=start_seconds,
                 gain=round(gain, 4),
+                reference_end_seconds=end_seconds,
             )
         )
     return inputs

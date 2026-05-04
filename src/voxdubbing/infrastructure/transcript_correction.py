@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from difflib import SequenceMatcher
+import re
 from typing import Any
 
 from voxdubbing.infrastructure.minimaxi import MiniMaxiChatClient, parse_json_object_from_text
@@ -191,12 +193,19 @@ class MiniMaxiTranscriptCorrector(TranscriptCorrector):
         corrected_text = str(parsed.get("corrected_text", "")).strip()
         if not corrected_text and source_text.strip():
             raise RuntimeError(f"MiniMaxi transcript correction omitted corrected_text: {parsed}")
+        corrected_text, validation = _apply_conservative_correction_guard(
+            source_text=source_text,
+            corrected_text=corrected_text,
+            confidence_note=str(parsed.get("confidence_note", "") or ""),
+            notes=str(parsed.get("notes", "") or ""),
+        )
         return TranscriptCorrectionResult(
             corrected_text=corrected_text,
             notes={
                 "provider": "minimaxi",
                 "confidence_note": parsed.get("confidence_note", ""),
                 "notes": parsed.get("notes", ""),
+                "validation": validation,
                 "source_language": source_language,
                 "segment_duration_seconds": segment_duration_seconds,
                 "speaker_label": speaker_label,
@@ -283,6 +292,12 @@ class MiniMaxiTranscriptCorrector(TranscriptCorrector):
             if not corrected_text and str(entry.get("source_text") or "").strip():
                 corrected_text = str(entry.get("source_text") or "")
                 missing_segment_ids.append(segment_id)
+            corrected_text, validation = _apply_conservative_correction_guard(
+                source_text=str(entry.get("source_text") or ""),
+                corrected_text=corrected_text,
+                confidence_note=str(parsed_entry.get("confidence_note", "") or ""),
+                notes=str(parsed_entry.get("notes", "") or ""),
+            )
             corrected_segments.append(
                 {
                     "segment_id": segment_id,
@@ -296,6 +311,7 @@ class MiniMaxiTranscriptCorrector(TranscriptCorrector):
                         "provider": "minimaxi",
                         "confidence_note": parsed_entry.get("confidence_note", ""),
                         "notes": parsed_entry.get("notes", ""),
+                        "validation": validation,
                         "source_language": source_language,
                     },
                 }
@@ -343,6 +359,86 @@ def _format_transcript_conversation_context_for_prompt(context_package: dict[str
         f"- conversation_window_count: {scene.get('conversation_window_count', 0)}\n"
         f"- summary: {summary.get('text', '')}"
     )
+
+
+def _apply_conservative_correction_guard(
+    *,
+    source_text: str,
+    corrected_text: str,
+    confidence_note: str,
+    notes: str,
+) -> tuple[str, dict[str, Any]]:
+    source = source_text.strip()
+    corrected = corrected_text.strip()
+    if not source or not corrected or source == corrected:
+        return corrected, {"accepted": True, "reason": "unchanged"}
+
+    if _normalize_surface_text(source) == _normalize_surface_text(corrected):
+        return corrected, {"accepted": True, "reason": "surface_normalization_only"}
+
+    source_tokens = _tokenize_for_correction_guard(source)
+    corrected_tokens = _tokenize_for_correction_guard(corrected)
+    if not source_tokens or not corrected_tokens:
+        return corrected, {"accepted": True, "reason": "tokenization_unavailable"}
+
+    prefix_len = 0
+    while (
+        prefix_len < len(source_tokens)
+        and prefix_len < len(corrected_tokens)
+        and source_tokens[prefix_len] == corrected_tokens[prefix_len]
+    ):
+        prefix_len += 1
+
+    suffix_len = 0
+    max_suffix = min(len(source_tokens) - prefix_len, len(corrected_tokens) - prefix_len)
+    while (
+        suffix_len < max_suffix
+        and source_tokens[len(source_tokens) - 1 - suffix_len]
+        == corrected_tokens[len(corrected_tokens) - 1 - suffix_len]
+    ):
+        suffix_len += 1
+
+    source_changed_tokens = source_tokens[prefix_len : len(source_tokens) - suffix_len if suffix_len else len(source_tokens)]
+    corrected_changed_tokens = corrected_tokens[
+        prefix_len : len(corrected_tokens) - suffix_len if suffix_len else len(corrected_tokens)
+    ]
+    if not source_changed_tokens and not corrected_changed_tokens:
+        return corrected, {"accepted": True, "reason": "no_effective_change"}
+
+    source_changed_text = "".join(source_changed_tokens)
+    corrected_changed_text = "".join(corrected_changed_tokens)
+    similarity = SequenceMatcher(None, source_changed_text, corrected_changed_text).ratio()
+
+    if len(source_changed_tokens) <= 1 and len(corrected_changed_tokens) <= 1 and similarity >= 0.45:
+        return corrected, {"accepted": True, "reason": "localized_single_token_fix", "similarity": round(similarity, 3)}
+
+    confidence = confidence_note.strip().lower()
+    if confidence in {"no_change", "low_confidence_kept"}:
+        return source, {
+            "accepted": False,
+            "reason": "low_confidence_rewrite_reverted",
+            "similarity": round(similarity, 3),
+        }
+
+    if similarity < 0.5:
+        return source, {
+            "accepted": False,
+            "reason": "low_overlap_rewrite_reverted",
+            "similarity": round(similarity, 3),
+            "source_changed_text": source_changed_text,
+            "corrected_changed_text": corrected_changed_text,
+            "model_notes": notes,
+        }
+
+    return corrected, {"accepted": True, "reason": "conservative_rewrite_allowed", "similarity": round(similarity, 3)}
+
+
+def _normalize_surface_text(text: str) -> str:
+    return re.sub(r"[\s\W_]+", "", text, flags=re.UNICODE).lower()
+
+
+def _tokenize_for_correction_guard(text: str) -> list[str]:
+    return re.findall(r"[A-Za-z0-9']+|[\u4e00-\u9fff]+", text.lower())
 
 
 def build_transcript_corrector(settings: Settings) -> TranscriptCorrector:

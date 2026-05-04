@@ -5,6 +5,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 
+_DEFAULT_ASSEMBLYAI_PROMPT = (
+    "Required: Preserve the original language(s) and script as spoken, "
+    "including code-switching and mixed-language phrases.\n\n"
+    "Mandatory: Preserve linguistic speech patterns including disfluencies, "
+    "filler words, hesitations, repetitions, stutters, false starts, and "
+    "colloquialisms in the spoken language.\n\n"
+    "Always: Transcribe speech exactly as heard. If uncertain or audio is "
+    "unclear, mark as [unclear]. After the first output, review the transcript "
+    "again. Pay close attention to hallucinations, misspellings, or errors, "
+    "and revise them like a computer performing spell and grammar checks. "
+    "Ensure words and phrases make grammatical sense in sentences."
+)
+
+
 @dataclass(frozen=True)
 class Settings:
     database_url: str
@@ -40,6 +54,7 @@ class Settings:
     assemblyai_enable_sentiment_analysis: bool
     assemblyai_poll_interval_seconds: float
     assemblyai_speakers_expected: int | None
+    assemblyai_prompt: str | None
     translation_provider: str
     translation_model: str
     translation_reasoning_effort: str | None
@@ -96,6 +111,8 @@ class Settings:
     fish_audio_api_base_url: str
     fish_audio_tts_model: str
     fish_audio_reference_ids: tuple[str, ...]
+    fish_audio_catalog_page_size: int
+    fish_audio_catalog_self_only: bool
     fish_audio_clone_train_mode: str
     fish_audio_clone_visibility: str
     fish_audio_clone_enhance_audio_quality: bool
@@ -159,6 +176,7 @@ def load_settings() -> Settings:
     )
     assemblyai_poll_interval_seconds = float(os.getenv("VOXDUBBING_ASSEMBLYAI_POLL_INTERVAL_SECONDS", "3.0"))
     assemblyai_speakers_expected = _parse_optional_int(os.getenv("VOXDUBBING_ASSEMBLYAI_SPEAKERS_EXPECTED"))
+    assemblyai_prompt = os.getenv("VOXDUBBING_ASSEMBLYAI_PROMPT", _DEFAULT_ASSEMBLYAI_PROMPT).strip() or None
     translation_provider = os.getenv("VOXDUBBING_TRANSLATION_PROVIDER", "auto")
     translation_model = os.getenv("VOXDUBBING_TRANSLATION_MODEL", "gpt-5.4-mini")
     translation_reasoning_effort = os.getenv("VOXDUBBING_TRANSLATION_REASONING_EFFORT", "low") or None
@@ -231,6 +249,8 @@ def load_settings() -> Settings:
     fish_audio_api_base_url = os.getenv("VOXDUBBING_FISH_AUDIO_API_BASE_URL", "https://api.fish.audio")
     fish_audio_tts_model = os.getenv("VOXDUBBING_FISH_AUDIO_TTS_MODEL", "s2-pro")
     fish_audio_reference_ids = _parse_csv_env(os.getenv("VOXDUBBING_FISH_AUDIO_REFERENCE_IDS", ""))
+    fish_audio_catalog_page_size = int(os.getenv("VOXDUBBING_FISH_AUDIO_CATALOG_PAGE_SIZE", "100"))
+    fish_audio_catalog_self_only = _parse_bool_env(os.getenv("VOXDUBBING_FISH_AUDIO_CATALOG_SELF_ONLY"), False)
     fish_audio_clone_train_mode = os.getenv("VOXDUBBING_FISH_AUDIO_CLONE_TRAIN_MODE", "fast")
     fish_audio_clone_visibility = os.getenv("VOXDUBBING_FISH_AUDIO_CLONE_VISIBILITY", "private")
     fish_audio_clone_enhance_audio_quality = _parse_bool_env(
@@ -274,6 +294,7 @@ def load_settings() -> Settings:
         assemblyai_enable_sentiment_analysis=assemblyai_enable_sentiment_analysis,
         assemblyai_poll_interval_seconds=assemblyai_poll_interval_seconds,
         assemblyai_speakers_expected=assemblyai_speakers_expected,
+        assemblyai_prompt=assemblyai_prompt,
         translation_provider=translation_provider,
         translation_model=translation_model,
         translation_reasoning_effort=translation_reasoning_effort,
@@ -330,6 +351,8 @@ def load_settings() -> Settings:
         fish_audio_api_base_url=fish_audio_api_base_url,
         fish_audio_tts_model=fish_audio_tts_model,
         fish_audio_reference_ids=fish_audio_reference_ids,
+        fish_audio_catalog_page_size=fish_audio_catalog_page_size,
+        fish_audio_catalog_self_only=fish_audio_catalog_self_only,
         fish_audio_clone_train_mode=fish_audio_clone_train_mode,
         fish_audio_clone_visibility=fish_audio_clone_visibility,
         fish_audio_clone_enhance_audio_quality=fish_audio_clone_enhance_audio_quality,

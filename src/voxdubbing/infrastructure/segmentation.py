@@ -50,6 +50,57 @@ _WEAK_STARTING_TOKENS = {
     "when",
     "while",
 }
+_DISCOURSE_START_TOKENS = {
+    "but",
+    "however",
+    "so",
+    "then",
+    "well",
+    "now",
+    "please",
+    "because",
+    "if",
+    "when",
+    "though",
+    "不过",
+    "但是",
+    "但",
+    "可是",
+    "所以",
+    "然后",
+    "那么",
+    "于是",
+    "请",
+    "你",
+    "我",
+}
+_CLAUSE_END_TOKENS = {
+    "okay",
+    "ok",
+    "yeah",
+    "yes",
+    "no",
+    "吗",
+    "呢",
+    "吧",
+    "啊",
+    "呀",
+    "了",
+    "哦",
+    "喔",
+}
+_INTERJECTION_TOKENS = {
+    "ah",
+    "oh",
+    "wow",
+    "yay",
+    "yeah",
+    "ha",
+    "haha",
+    "哈哈",
+    "耶",
+    "耶过",
+}
 
 
 @dataclass(frozen=True)
@@ -94,8 +145,10 @@ class SegmentOptimizer:
         self._settings = settings
         self._hard_min_seconds = max(settings.diarization_min_segment_seconds, 0.8)
         self._ideal_min_seconds = max(self._hard_min_seconds, 1.5)
-        self._ideal_max_seconds = min(max(settings.diarization_max_segment_seconds, 5.0), 7.0)
-        self._hard_max_seconds = max(self._ideal_max_seconds, 7.0)
+        self._ideal_max_seconds = 5.0
+        configured_max = max(settings.diarization_max_segment_seconds, self._ideal_max_seconds)
+        self._hard_max_seconds = min(configured_max, 7.0)
+        self._preferred_split_ceiling = min(self._hard_max_seconds, 4.75)
 
     def optimize(
         self,
@@ -157,6 +210,8 @@ class SegmentOptimizer:
                         boundary_reason="utterance",
                     )
             phrase_units.extend(utterance_units)
+        phrase_units = self._coalesce_phrase_units(phrase_units)
+        phrase_units = self._split_long_phrase_units(phrase_units)
         return self._coalesce_phrase_units(phrase_units)
 
     def _split_utterance_into_units(self, utterance, utterance_index: int) -> list[_PhraseUnit]:
@@ -316,6 +371,8 @@ class SegmentOptimizer:
             for index in range(len(merged) - 1):
                 left = merged[index]
                 right = merged[index + 1]
+                if self._prefer_tail_merge_with_following(merged, index):
+                    continue
                 if not self._should_merge_phrase_units(left, right):
                     continue
                 merged[index : index + 2] = [self._merge_phrase_units(left, right)]
@@ -323,8 +380,168 @@ class SegmentOptimizer:
                 break
         return merged
 
+    def _prefer_tail_merge_with_following(self, phrase_units: list[_PhraseUnit], index: int) -> bool:
+        if index + 2 >= len(phrase_units):
+            return False
+        left = phrase_units[index]
+        right = phrase_units[index + 1]
+        following = phrase_units[index + 2]
+        right_duration = right.end_seconds - right.start_seconds
+        if right_duration > 0.6 or self._word_count(right) > 2:
+            return False
+        if left.boundary_reason != "internal_clause_split":
+            return False
+        return self._looks_like_continuation_bridge(right, following)
+
+    def _split_long_phrase_units(self, phrase_units: list[_PhraseUnit]) -> list[_PhraseUnit]:
+        refined: list[_PhraseUnit] = []
+        for unit in phrase_units:
+            refined.extend(self._recursively_split_phrase_unit(unit))
+        return refined
+
+    def _recursively_split_phrase_unit(self, unit: _PhraseUnit) -> list[_PhraseUnit]:
+        duration = unit.end_seconds - unit.start_seconds
+        if len(unit.words) < 2:
+            return [unit]
+        if (
+            duration <= self._preferred_split_ceiling
+            and not self._has_detachable_tail(unit)
+            and not self._has_emphatic_restart_boundary(unit)
+        ):
+            return [unit]
+
+        split_index = self._select_internal_split_index(unit)
+        if split_index is None:
+            return [unit]
+
+        left, right = self._split_phrase_unit_at(unit, split_index)
+        return [
+            *self._recursively_split_phrase_unit(left),
+            *self._recursively_split_phrase_unit(right),
+        ]
+
+    def _has_detachable_tail(self, unit: _PhraseUnit) -> bool:
+        if len(unit.words) < 4:
+            return False
+        tail_duration = float(unit.words[-1]["end_seconds"]) - float(unit.words[-1]["start_seconds"])
+        if tail_duration > 0.55:
+            return False
+        previous_token = self._edge_token(
+            str(unit.words[-2].get("text") or unit.words[-2].get("word") or ""),
+            from_end=True,
+        )
+        return previous_token in _CLAUSE_END_TOKENS
+
+    def _has_emphatic_restart_boundary(self, unit: _PhraseUnit) -> bool:
+        if len(unit.words) < 3:
+            return False
+        for index in range(1, len(unit.words)):
+            left_duration = float(unit.words[index - 1]["end_seconds"]) - unit.start_seconds
+            next_text = str(unit.words[index].get("text") or unit.words[index].get("word") or "").strip()
+            if left_duration >= 1.0 and self._starts_with_interjection(next_text):
+                return True
+        return False
+
+    def _select_internal_split_index(self, unit: _PhraseUnit) -> int | None:
+        word_durations = [
+            max(0.01, float(word["end_seconds"]) - float(word["start_seconds"]))
+            for word in unit.words
+        ]
+        median_duration = sorted(word_durations)[len(word_durations) // 2] if word_durations else 0.2
+        total_duration = unit.end_seconds - unit.start_seconds
+        target_balance = min(4.0, total_duration / 2.0)
+        best_index: int | None = None
+        best_score = float("-inf")
+
+        for index in range(1, len(unit.words)):
+            previous_word = unit.words[index - 1]
+            current_word = unit.words[index]
+            left_duration = float(previous_word["end_seconds"]) - unit.start_seconds
+            right_duration = unit.end_seconds - float(current_word["start_seconds"])
+            left_word_count = index
+            right_word_count = len(unit.words) - index
+            gap_seconds = max(0.0, float(current_word["start_seconds"]) - float(previous_word["end_seconds"]))
+            previous_text = str(previous_word.get("text") or previous_word.get("word") or "").strip()
+            current_text = str(current_word.get("text") or current_word.get("word") or "").strip()
+            detachable_tail = (
+                right_duration <= 0.6
+                and right_word_count <= 2
+                and self._edge_token(previous_text, from_end=True) in _CLAUSE_END_TOKENS
+            )
+            if not detachable_tail and (left_duration < 0.85 or right_duration < 0.85):
+                continue
+            if left_word_count < 2:
+                continue
+
+            score = 0.0
+            boundary_cue_score = 0.0
+            score -= max(0.0, left_duration - self._hard_max_seconds) * 3.5
+            score -= max(0.0, right_duration - self._hard_max_seconds) * 3.5
+            score -= abs(min(left_duration, self._ideal_max_seconds) - target_balance) * 0.55
+            score -= abs(min(right_duration, self._ideal_max_seconds) - target_balance) * 0.55
+            score += min(gap_seconds, 0.8) * 4.0
+            boundary_cue_score += min(gap_seconds, 0.8) * 4.0
+
+            previous_duration = float(previous_word["end_seconds"]) - float(previous_word["start_seconds"])
+            current_duration = float(current_word["end_seconds"]) - float(current_word["start_seconds"])
+            if previous_duration >= median_duration * 1.45:
+                score += 1.25
+            if current_duration >= median_duration * 1.45:
+                score += 1.1
+            if self._edge_token(previous_text, from_end=True) in _CLAUSE_END_TOKENS:
+                score += 1.8
+                boundary_cue_score += 1.8
+            if self._starts_with_discourse_marker(current_text):
+                score += 2.2
+                boundary_cue_score += 2.2
+            if self._starts_with_interjection(current_text):
+                score += 2.4
+                boundary_cue_score += 2.4
+            if self._starts_with_weak_token(current_text):
+                score -= 1.6
+            if self._ends_with_weak_token(previous_text):
+                score -= 1.6
+            if detachable_tail:
+                score += 2.8
+                boundary_cue_score += 2.8
+
+            if boundary_cue_score < 1.5:
+                continue
+
+            if score > best_score:
+                best_score = score
+                best_index = index
+
+        if best_index is not None and best_score >= 0.5:
+            return best_index
+        return None
+
+    def _split_phrase_unit_at(self, unit: _PhraseUnit, split_index: int) -> tuple[_PhraseUnit, _PhraseUnit]:
+        left_words = unit.words[:split_index]
+        right_words = unit.words[split_index:]
+        return (
+            self._build_phrase_unit(
+                left_words,
+                "internal_clause_split",
+                speaker_label=unit.speaker_label,
+                utterance_index=unit.utterance_index,
+            ),
+            self._build_phrase_unit(
+                right_words,
+                unit.boundary_reason,
+                speaker_label=unit.speaker_label,
+                utterance_index=unit.utterance_index,
+            ),
+        )
+
     def _should_merge_phrase_units(self, left: _PhraseUnit, right: _PhraseUnit) -> bool:
-        if left.speaker_label and right.speaker_label and left.speaker_label != right.speaker_label:
+        continuation_bridge = self._looks_like_continuation_bridge(left, right)
+        if (
+            left.speaker_label
+            and right.speaker_label
+            and left.speaker_label != right.speaker_label
+            and not continuation_bridge
+        ):
             return False
         gap_seconds = max(0.0, right.start_seconds - left.end_seconds)
         left_duration = left.end_seconds - left.start_seconds
@@ -342,6 +559,10 @@ class SegmentOptimizer:
             left_duration=left_duration,
             right_duration=right_duration,
             combined_duration=combined_duration,
+        )
+        protected_internal_boundary = (
+            left.boundary_reason == "internal_clause_split"
+            or right.boundary_reason == "internal_clause_split"
         )
         gap_limit = min(max(self._settings.diarization_merge_gap_seconds, 0.35), 0.45)
         if weak_continuation:
@@ -368,6 +589,10 @@ class SegmentOptimizer:
             return True
         if dependent_tail_shape:
             return True
+        if continuation_bridge:
+            return True
+        if protected_internal_boundary:
+            return False
         if left_duration < self._ideal_min_seconds or right_duration < self._hard_min_seconds:
             return True
         if self._word_count(left) < 4 or self._word_count(right) < 3:
@@ -449,23 +674,52 @@ class SegmentOptimizer:
         unit: _PhraseUnit,
         current_segments: list[SegmentationInputSegment],
     ) -> dict[str, Any] | None:
-        best_segment: SegmentationInputSegment | None = None
-        best_overlap = 0.0
+        best_speaker: dict[str, Any] | None = None
         overlap_count = 0
+        support_by_speaker: dict[str | None, dict[str, Any]] = {}
         for segment in current_segments:
             overlap = min(unit.end_seconds, segment.end_seconds) - max(unit.start_seconds, segment.start_seconds)
             if overlap <= 0:
                 continue
             overlap_count += 1
-            if overlap > best_overlap:
-                best_overlap = overlap
-                best_segment = segment
-        if best_segment is None:
+            weighted_overlap = overlap * (0.45 if segment.overlap else 1.0)
+            support = support_by_speaker.setdefault(
+                segment.speaker_id,
+                {
+                    "speaker_id": segment.speaker_id,
+                    "speaker_label": segment.speaker_label,
+                    "weighted_overlap": 0.0,
+                    "raw_overlap": 0.0,
+                    "non_overlap_support": 0.0,
+                    "overlap_segments": 0,
+                    "segment_count": 0,
+                },
+            )
+            support["weighted_overlap"] += weighted_overlap
+            support["raw_overlap"] += overlap
+            support["segment_count"] += 1
+            if segment.overlap:
+                support["overlap_segments"] += 1
+            else:
+                support["non_overlap_support"] += overlap
+
+        if not support_by_speaker:
             return None
+        ranked_support = sorted(
+            support_by_speaker.values(),
+            key=lambda item: (
+                item["weighted_overlap"],
+                item["non_overlap_support"],
+                item["raw_overlap"],
+                -item["overlap_segments"],
+            ),
+            reverse=True,
+        )
+        best_speaker = ranked_support[0]
         return {
-            "speaker_id": best_segment.speaker_id,
-            "speaker_label": best_segment.speaker_label,
-            "overlap": best_segment.overlap or overlap_count > 1,
+            "speaker_id": best_speaker["speaker_id"],
+            "speaker_label": best_speaker["speaker_label"],
+            "overlap": best_speaker["overlap_segments"] > 0 or overlap_count > 1,
         }
 
     def _merge_small_segments(self, segments: list[OptimizedSegment]) -> list[OptimizedSegment]:
@@ -532,7 +786,7 @@ class SegmentOptimizer:
                 previous.speaker_id == segment.speaker_id
                 and gap <= min(self._settings.diarization_merge_gap_seconds, 0.35)
                 and combined_duration <= self._hard_max_seconds
-                and previous_reason not in {"utterance", "terminal_punctuation", "strong_pause"}
+                and previous_reason not in {"utterance", "terminal_punctuation", "strong_pause", "internal_clause_split"}
             ):
                 merged[-1] = self._merge_pair(previous, segment)
                 continue
@@ -617,8 +871,30 @@ class SegmentOptimizer:
             return True
         return False
 
+    def _looks_like_continuation_bridge(self, left: _PhraseUnit, right: _PhraseUnit) -> bool:
+        gap_seconds = max(0.0, right.start_seconds - left.end_seconds)
+        if gap_seconds > 0.18:
+            return False
+        left_duration = left.end_seconds - left.start_seconds
+        right_duration = right.end_seconds - right.start_seconds
+        left_word_count = self._word_count(left)
+        right_word_count = self._word_count(right)
+        if left_duration <= 0.8 and left_word_count <= 2:
+            return True
+        if right_duration <= 2.6 and right_word_count <= 8 and self._starts_with_discourse_marker(right.text):
+            return True
+        return False
+
     def _edge_token(self, text: str, *, from_end: bool) -> str:
-        tokens = re.findall(r"[A-Za-z0-9']+", text.lower())
+        tokens = re.findall(r"[A-Za-z0-9']+|[\u4e00-\u9fff]+", text.lower())
         if not tokens:
             return ""
         return tokens[-1] if from_end else tokens[0]
+
+    def _starts_with_discourse_marker(self, text: str) -> bool:
+        token = self._edge_token(text, from_end=False)
+        return token in _DISCOURSE_START_TOKENS
+
+    def _starts_with_interjection(self, text: str) -> bool:
+        token = self._edge_token(text, from_end=False)
+        return token in _INTERJECTION_TOKENS

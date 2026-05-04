@@ -1,3 +1,4 @@
+import io
 import wave
 import subprocess
 import json
@@ -33,6 +34,8 @@ from voxdubbing.infrastructure.diarization import (
 )
 from voxdubbing.infrastructure.diarization_review import build_diarization_preview_payload
 from voxdubbing.infrastructure.enrichment import enrich_canonical_job_understanding
+from voxdubbing.infrastructure.expression import LocalExpressionAnalyzer
+from voxdubbing.infrastructure.fish_audio_models import FishAudioModelSummary
 from voxdubbing.infrastructure.reconciliation import reconcile_speaker_views
 from voxdubbing.domain.contracts import JobCreateRequest
 from voxdubbing.domain.enums import AssetKind, PipelineStage, ProcessingStatus
@@ -52,7 +55,11 @@ from voxdubbing.infrastructure.rendering import (
 from voxdubbing.infrastructure.segmentation import SegmentationInputSegment, SegmentOptimizer
 from voxdubbing.infrastructure.settings import Settings, load_settings
 from voxdubbing.infrastructure.storage import LocalObjectStorage
-from voxdubbing.infrastructure.transcript_correction import TranscriptCorrectionResult, StubTranscriptCorrector
+from voxdubbing.infrastructure.transcript_correction import (
+    TranscriptCorrectionResult,
+    StubTranscriptCorrector,
+    _apply_conservative_correction_guard,
+)
 from voxdubbing.infrastructure.tts import (
     StubTTSProvider,
     _build_voice_setting,
@@ -71,6 +78,7 @@ from voxdubbing.infrastructure.translation import (
 )
 from voxdubbing.infrastructure.voice_onboarding import EngineBackedVoiceOnboarder, VoiceOnboardingResult
 from voxdubbing.infrastructure.voice_engines import VoiceEngine, resolve_tts_engine_name, resolve_voice_clone_engine_name
+from voxdubbing.infrastructure.voice_engines import build_fish_expression_prefix
 from voxdubbing.workers.db_worker import DemoPipelineWorker
 
 
@@ -84,6 +92,61 @@ class StubTranscriber:
             raw_segments=[],
             model_name="stub-transcriber",
         )
+
+
+def build_piecewise_stub_wav_bytes(parts: list[tuple[float, float]], *, sample_rate_hz: int = 16000) -> bytes:
+    combined = array("h")
+    for duration_seconds, frequency_hz in parts:
+        with wave.open(io.BytesIO(build_stub_wav_bytes(
+            duration_seconds=duration_seconds,
+            sample_rate_hz=sample_rate_hz,
+            frequency_hz=frequency_hz,
+        )), "rb") as handle:
+            frames = handle.readframes(handle.getnframes())
+        samples = array("h")
+        samples.frombytes(frames)
+        combined.extend(samples)
+
+    with io.BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(sample_rate_hz)
+            wav_file.writeframes(combined.tobytes())
+        return buffer.getvalue()
+
+
+def mix_stub_wav_bytes(
+    base_wav_bytes: bytes,
+    overlay_wav_bytes: bytes,
+    *,
+    offset_seconds: float = 0.0,
+) -> bytes:
+    with wave.open(io.BytesIO(base_wav_bytes), "rb") as base_handle:
+        sample_rate = base_handle.getframerate()
+        base_samples = array("h", base_handle.readframes(base_handle.getnframes()))
+    with wave.open(io.BytesIO(overlay_wav_bytes), "rb") as overlay_handle:
+        overlay_rate = overlay_handle.getframerate()
+        overlay_samples = array("h", overlay_handle.readframes(overlay_handle.getnframes()))
+    if overlay_rate != sample_rate:
+        raise AssertionError("sample rates must match for test mixing")
+
+    mixed = array("h", base_samples)
+    offset_frames = max(0, int(round(offset_seconds * sample_rate)))
+    required_length = offset_frames + len(overlay_samples)
+    if len(mixed) < required_length:
+        mixed.extend([0] * (required_length - len(mixed)))
+    for index, sample in enumerate(overlay_samples):
+        mixed_value = mixed[offset_frames + index] + sample
+        mixed[offset_frames + index] = max(-32768, min(32767, mixed_value))
+
+    with io.BytesIO() as buffer:
+        with wave.open(buffer, "wb") as wav_file:
+            wav_file.setnchannels(1)
+            wav_file.setsampwidth(2)
+            wav_file.setframerate(sample_rate)
+            wav_file.writeframes(mixed.tobytes())
+        return buffer.getvalue()
 
 
 class StubDiarizer:
@@ -334,6 +397,7 @@ def build_test_settings(db_path: Path, storage_root: Path) -> Settings:
         assemblyai_enable_sentiment_analysis=True,
         assemblyai_poll_interval_seconds=0.01,
         assemblyai_speakers_expected=None,
+        assemblyai_prompt="Test AssemblyAI prompt",
         translation_provider="stub",
         translation_model="gpt-5.4-mini",
         translation_reasoning_effort="low",
@@ -390,6 +454,8 @@ def build_test_settings(db_path: Path, storage_root: Path) -> Settings:
         fish_audio_api_base_url="https://api.fish.audio",
         fish_audio_tts_model="s2-pro",
         fish_audio_reference_ids=("fish-speaker-a", "fish-speaker-b"),
+        fish_audio_catalog_page_size=100,
+        fish_audio_catalog_self_only=False,
         fish_audio_clone_train_mode="fast",
         fish_audio_clone_visibility="private",
         fish_audio_clone_enhance_audio_quality=False,
@@ -818,6 +884,198 @@ def test_segment_optimizer_merges_short_multilingual_tail_after_pause():
     assert len(result.segments) == 1
     assert result.segments[0].start_seconds == 0.0
     assert result.segments[0].end_seconds == 5.5
+
+
+def test_segment_optimizer_splits_long_chinese_utterance_and_rejoins_short_tail_continuation():
+    settings = build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store"))
+    optimizer = SegmentOptimizer(settings)
+    current_segments = [
+        SegmentationInputSegment(
+            speaker_id="speaker-1",
+            speaker_label="SPEAKER_01",
+            start_seconds=0.228,
+            end_seconds=9.333,
+            overlap=False,
+            metadata={},
+        ),
+        SegmentationInputSegment(
+            speaker_id="speaker-2",
+            speaker_label="SPEAKER_02",
+            start_seconds=9.333,
+            end_seconds=11.375,
+            overlap=False,
+            metadata={},
+        ),
+    ]
+    speech_result = AssemblyAISpeechResult(
+        transcript_id="speech-zh-case",
+        model_name="assemblyai:test",
+        utterances=[
+            AssemblyAIUtterance(
+                speaker_label="A",
+                start_seconds=0.228,
+                end_seconds=9.333,
+                text="考试 结束 耶过 了 终于 过 了 你 知道 吗 考官 我 这 是 第六次 考试 了 这次",
+                confidence=0.95,
+                words=[
+                    {"text": "考试", "start_seconds": 0.23, "end_seconds": 0.75},
+                    {"text": "结束", "start_seconds": 0.75, "end_seconds": 1.47},
+                    {"text": "耶过", "start_seconds": 1.47, "end_seconds": 2.89},
+                    {"text": "了", "start_seconds": 2.89, "end_seconds": 3.57},
+                    {"text": "终于", "start_seconds": 3.57, "end_seconds": 4.09},
+                    {"text": "过", "start_seconds": 4.09, "end_seconds": 4.29},
+                    {"text": "了", "start_seconds": 4.29, "end_seconds": 4.83},
+                    {"text": "你", "start_seconds": 4.83, "end_seconds": 4.97},
+                    {"text": "知道", "start_seconds": 4.97, "end_seconds": 5.19},
+                    {"text": "吗", "start_seconds": 5.19, "end_seconds": 5.37},
+                    {"text": "考官", "start_seconds": 5.37, "end_seconds": 6.13},
+                    {"text": "我", "start_seconds": 6.13, "end_seconds": 6.29},
+                    {"text": "这", "start_seconds": 6.29, "end_seconds": 6.41},
+                    {"text": "是", "start_seconds": 6.41, "end_seconds": 6.57},
+                    {"text": "第六次", "start_seconds": 6.57, "end_seconds": 7.17},
+                    {"text": "考试", "start_seconds": 7.17, "end_seconds": 7.69},
+                    {"text": "了", "start_seconds": 7.69, "end_seconds": 9.05},
+                    {"text": "这次", "start_seconds": 9.05, "end_seconds": 9.33},
+                ],
+                metadata={},
+            ),
+            AssemblyAIUtterance(
+                speaker_label="B",
+                start_seconds=9.333,
+                end_seconds=11.375,
+                text="不过 我 就 不 知道 哪一年 再考 了",
+                confidence=0.95,
+                words=[
+                    {"text": "不过", "start_seconds": 9.33, "end_seconds": 9.85},
+                    {"text": "我", "start_seconds": 9.85, "end_seconds": 9.95},
+                    {"text": "就", "start_seconds": 9.95, "end_seconds": 10.31},
+                    {"text": "不", "start_seconds": 10.31, "end_seconds": 10.39},
+                    {"text": "知道", "start_seconds": 10.39, "end_seconds": 10.71},
+                    {"text": "哪一年", "start_seconds": 10.71, "end_seconds": 10.99},
+                    {"text": "再考", "start_seconds": 10.99, "end_seconds": 11.36},
+                    {"text": "了", "start_seconds": 11.36, "end_seconds": 11.38},
+                ],
+                metadata={},
+            ),
+        ],
+        raw_response={},
+    )
+
+    result = optimizer.optimize(
+        current_segments=current_segments,
+        speech_result=speech_result,
+        source_duration_seconds=11.375,
+    )
+
+    spans = [(segment.start_seconds, segment.end_seconds, segment.speaker_id) for segment in result.segments]
+    assert len(result.segments) >= 4
+    assert any(abs(start - 0.23) < 0.02 and abs(end - 1.47) < 0.02 for start, end, _ in spans)
+    assert any(abs(start - 1.47) < 0.02 and abs(end - 4.83) < 0.02 for start, end, _ in spans)
+    assert any(abs(start - 4.83) < 0.02 and abs(end - 9.05) < 0.02 for start, end, _ in spans)
+    assert any(abs(start - 9.05) < 0.02 and abs(end - 11.38) < 0.03 for start, end, _ in spans)
+
+
+def test_segment_optimizer_prefers_clean_non_overlap_support_for_speaker_mapping():
+    settings = build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store"))
+    optimizer = SegmentOptimizer(settings)
+    current_segments = [
+        SegmentationInputSegment(
+            speaker_id="speaker-main",
+            speaker_label="SPEAKER_01",
+            start_seconds=9.008,
+            end_seconds=9.808,
+            overlap=False,
+            metadata={},
+        ),
+        SegmentationInputSegment(
+            speaker_id="speaker-main",
+            speaker_label="SPEAKER_01",
+            start_seconds=9.481,
+            end_seconds=10.281,
+            overlap=True,
+            metadata={},
+        ),
+        SegmentationInputSegment(
+            speaker_id="speaker-main",
+            speaker_label="SPEAKER_01",
+            start_seconds=9.616,
+            end_seconds=10.416,
+            overlap=True,
+            metadata={},
+        ),
+        SegmentationInputSegment(
+            speaker_id="speaker-interjection",
+            speaker_label="SPEAKER_02",
+            start_seconds=9.447,
+            end_seconds=10.247,
+            overlap=True,
+            metadata={},
+        ),
+        SegmentationInputSegment(
+            speaker_id="speaker-interjection",
+            speaker_label="SPEAKER_02",
+            start_seconds=9.498,
+            end_seconds=10.298,
+            overlap=True,
+            metadata={},
+        ),
+        SegmentationInputSegment(
+            speaker_id="speaker-interjection",
+            speaker_label="SPEAKER_02",
+            start_seconds=9.903,
+            end_seconds=11.59,
+            overlap=True,
+            metadata={},
+        ),
+    ]
+    speech_result = AssemblyAISpeechResult(
+        transcript_id="speech-overlap-map",
+        model_name="assemblyai:test",
+        utterances=[
+            AssemblyAIUtterance(
+                speaker_label=None,
+                start_seconds=9.053,
+                end_seconds=11.375,
+                text="这次 不过 我 就 不 知道 哪一年 再考 了",
+                confidence=0.95,
+                words=[
+                    {"text": "这次", "start_seconds": 9.05, "end_seconds": 9.33},
+                    {"text": "不过", "start_seconds": 9.33, "end_seconds": 9.85},
+                    {"text": "我", "start_seconds": 9.85, "end_seconds": 9.95},
+                    {"text": "就", "start_seconds": 9.95, "end_seconds": 10.31},
+                    {"text": "不", "start_seconds": 10.31, "end_seconds": 10.39},
+                    {"text": "知道", "start_seconds": 10.39, "end_seconds": 10.71},
+                    {"text": "哪一年", "start_seconds": 10.71, "end_seconds": 10.99},
+                    {"text": "再考", "start_seconds": 10.99, "end_seconds": 11.36},
+                    {"text": "了", "start_seconds": 11.36, "end_seconds": 11.38},
+                ],
+                metadata={},
+            ),
+        ],
+        raw_response={},
+    )
+
+    result = optimizer.optimize(
+        current_segments=current_segments,
+        speech_result=speech_result,
+        source_duration_seconds=11.375,
+    )
+
+    assert len(result.segments) == 1
+    assert result.segments[0].speaker_id == "speaker-main"
+
+
+def test_conservative_correction_guard_reverts_low_overlap_rewrite():
+    corrected_text, notes = _apply_conservative_correction_guard(
+        source_text="请 回 中心 打印 成绩单 下车时 请 注意 最后 方来车",
+        corrected_text="请 回 中心 打印 成绩单 下车时 请 注意 右边 来车",
+        confidence_note="high_confidence_change",
+        notes="standard safety phrase",
+    )
+
+    assert corrected_text == "请 回 中心 打印 成绩单 下车时 请 注意 最后 方来车"
+    assert notes["accepted"] is False
+    assert notes["reason"] == "low_overlap_rewrite_reverted"
 
 
 def test_voice_clone_can_fallback_without_changing_tts_engine():
@@ -1395,7 +1653,7 @@ def test_build_dialogue_tts_batches_creates_fish_dialogue_payloads():
                 start_seconds=0.0,
                 end_seconds=1.0,
                 translated_text="Hello there.",
-                expression_summary={"emotion_hint": "warm"},
+                expression_summary={"emotion_hint": "warm", "fish_emotion_hint": "empathetic", "tone_hint": "soft tone"},
             ),
             CanonicalSegment(
                 segment_id="seg-2",
@@ -1403,7 +1661,7 @@ def test_build_dialogue_tts_batches_creates_fish_dialogue_payloads():
                 start_seconds=1.1,
                 end_seconds=2.0,
                 translated_text="Nice to meet you.",
-                expression_summary={"emotion_hint": "emphatic"},
+                expression_summary={"emotion_hint": "emphatic", "fish_emotion_hint": "confident"},
             ),
         ],
         paragraphs=[{"paragraph_id": "paragraph:0", "utterance_ids": [], "speaker_ids": ["speaker-1", "speaker-2"], "start_seconds": 0.0, "end_seconds": 2.0, "text": "Hello there. Nice to meet you."}],
@@ -1416,8 +1674,9 @@ def test_build_dialogue_tts_batches_creates_fish_dialogue_payloads():
     assert batches[0].speaker_reference_ids == ["fish-speaker-a", "fish-speaker-b"]
     assert "<|speaker:0|>" in batches[0].text
     assert "<|speaker:1|>" in batches[0].text
-    assert "[warmly]" in batches[0].text
-    assert "[emphasis]" in batches[0].text
+    assert "[empathetic]" in batches[0].text
+    assert "[soft tone]" in batches[0].text
+    assert "[confident]" in batches[0].text
 
 
 def test_build_dialogue_tts_batches_allows_blank_fish_reference_ids():
@@ -1573,6 +1832,42 @@ def test_build_tts_plan_adds_conservative_style_adjustments_from_context():
     assert "scene:overlap" in plan.plan_notes["style_adjustments"]["sources"]
 
 
+def test_build_tts_plan_uses_tone_hint_for_style_adjustments():
+    settings = build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store"))
+
+    plan = build_tts_plan(
+        text="keep this secret",
+        target_language="en",
+        expression_features={
+            "emotion_hint": "warm",
+            "intensity_hint": "quiet",
+            "tone_hint": "whispering",
+        },
+        speaker_profile={"voice_id": "female-yujie"},
+        context_package={
+            "target_speaker": {"voice_family_hint": "mid_female_like", "delivery_hint": "warm"},
+            "target_segment": {"review_reasons": []},
+        },
+        settings=settings,
+    )
+
+    assert plan.expression_features["style_volume_delta"] < 0.0
+    assert "tone:whispering" in plan.plan_notes["style_adjustments"]["sources"]
+
+
+def test_build_fish_expression_prefix_uses_documented_emotion_tone_and_effect_tags():
+    prefix = build_fish_expression_prefix(
+        {
+            "fish_emotion_hint": "excited",
+            "tone_hint": "in a hurry tone",
+            "audio_effect_hint": "laughing",
+        },
+        model="s2-pro",
+    )
+
+    assert prefix == "[excited][in a hurry tone][laughing]"
+
+
 def test_stub_tts_provider_marks_context_usage_and_tts_plan():
     provider = StubTTSProvider()
 
@@ -1642,6 +1937,204 @@ def test_assign_speaker_voice_profiles_uses_canonical_voice_family_hints():
     assert assignments["speaker-1"].speaker_profile["voice_id"].startswith("male")
     assert assignments["speaker-2"].speaker_profile["voice_id"].startswith("female")
     assert assignments["speaker-1"].assignment_notes["assignment_strategy"] == "canonical-speaker-hints"
+
+
+def test_assign_speaker_voice_profiles_casts_fish_catalog_models_from_speaker_hints():
+    from voxdubbing.infrastructure.canonical import CanonicalJobUnderstanding, CanonicalMedia, CanonicalSpeaker
+
+    settings = replace(
+        build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store")),
+        tts_engine="fish_audio",
+        fish_audio_reference_ids=(),
+    )
+    canonical = CanonicalJobUnderstanding(
+        job_id="job-fish-cast",
+        source_language="en",
+        target_language="zh",
+        profile="demo",
+        media=CanonicalMedia(duration_seconds=5.0),
+        speakers=[
+            CanonicalSpeaker(
+                speaker_id="speaker-1",
+                display_label="SPEAKER_00",
+                demographic_hints={"voice_family_hint": "low_male_like", "delivery_hint": "calm"},
+            ),
+            CanonicalSpeaker(
+                speaker_id="speaker-2",
+                display_label="SPEAKER_01",
+                demographic_hints={"voice_family_hint": "mid_female_like", "delivery_hint": "warm"},
+            ),
+        ],
+        words=[],
+        utterances=[],
+        segments=[],
+    )
+    fish_catalog = [
+        FishAudioModelSummary(
+            model_id="fish-model-male-1",
+            title="Deep Calm Male Mandarin",
+            description="A calm deep male Chinese voice",
+            tags=("male", "calm", "deep"),
+            languages=("zh",),
+            visibility="public",
+            state="trained",
+            task_count=320,
+            like_count=810,
+        ),
+        FishAudioModelSummary(
+            model_id="fish-model-female-1",
+            title="Warm Female Mandarin",
+            description="A warm expressive female Chinese voice",
+            tags=("female", "warm", "bright"),
+            languages=("zh",),
+            visibility="public",
+            state="trained",
+            task_count=250,
+            like_count=600,
+        ),
+    ]
+
+    assignments = assign_speaker_voice_profiles(
+        canonical,
+        settings=settings,
+        fish_model_catalog=fish_catalog,
+    )
+
+    assert assignments["speaker-1"].speaker_profile["voice_id"] == "fish-model-male-1"
+    assert assignments["speaker-1"].speaker_profile["voice_origin"] == "fish_audio_catalog"
+    assert assignments["speaker-1"].assignment_notes["assignment_strategy"] == "fish-model-casting"
+    assert assignments["speaker-2"].speaker_profile["voice_id"] == "fish-model-female-1"
+    assert assignments["speaker-2"].speaker_profile["voice_origin"] == "fish_audio_catalog"
+
+
+def test_assign_speaker_voice_profiles_distinguishes_same_family_speakers_with_richer_hints():
+    from voxdubbing.infrastructure.canonical import CanonicalJobUnderstanding, CanonicalMedia, CanonicalSpeaker
+
+    settings = replace(
+        build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store")),
+        tts_engine="fish_audio",
+        fish_audio_reference_ids=(),
+    )
+    canonical = CanonicalJobUnderstanding(
+        job_id="job-fish-three-men",
+        source_language="en",
+        target_language="zh",
+        profile="demo",
+        media=CanonicalMedia(duration_seconds=8.0),
+        speakers=[
+            CanonicalSpeaker(
+                speaker_id="speaker-deep",
+                display_label="SPEAKER_00",
+                acoustic_profile={"pitch_median_hz": 128.0, "speaking_rate_wps": 2.0},
+                demographic_hints={
+                    "voice_family_hint": "low_male_like",
+                    "delivery_hint": "calm",
+                    "pace_hint": "measured",
+                    "energy_hint": "medium",
+                    "resonance_hint": "deep",
+                    "expressiveness_hint": "steady",
+                    "relative_pitch_hint": "deepest",
+                    "relative_pace_hint": "most_measured",
+                },
+            ),
+            CanonicalSpeaker(
+                speaker_id="speaker-bright",
+                display_label="SPEAKER_01",
+                acoustic_profile={"pitch_median_hz": 214.0, "speaking_rate_wps": 3.6},
+                demographic_hints={
+                    "voice_family_hint": "mid_male_like",
+                    "delivery_hint": "excited",
+                    "pace_hint": "quick",
+                    "energy_hint": "strong",
+                    "resonance_hint": "bright",
+                    "expressiveness_hint": "dynamic",
+                    "relative_pitch_hint": "brightest",
+                    "relative_pace_hint": "quickest",
+                    "relative_energy_hint": "strongest",
+                },
+            ),
+            CanonicalSpeaker(
+                speaker_id="speaker-neutral",
+                display_label="SPEAKER_02",
+                acoustic_profile={"pitch_median_hz": 165.0, "speaking_rate_wps": 2.8},
+                demographic_hints={
+                    "voice_family_hint": "mid_male_like",
+                    "delivery_hint": "warm",
+                    "pace_hint": "balanced",
+                    "energy_hint": "medium",
+                    "resonance_hint": "neutral",
+                    "expressiveness_hint": "moderate",
+                },
+            ),
+        ],
+        words=[],
+        utterances=[],
+        segments=[],
+    )
+    fish_catalog = [
+        FishAudioModelSummary(
+            model_id="fish-model-deep-male",
+            title="Deep Calm Male Mandarin",
+            description="A deep rich calm male Chinese voice",
+            tags=("male", "deep", "calm", "rich"),
+            languages=("zh",),
+            visibility="public",
+            state="trained",
+            task_count=280,
+            like_count=760,
+        ),
+        FishAudioModelSummary(
+            model_id="fish-model-bright-male",
+            title="Bright Energetic Male Mandarin",
+            description="A bright energetic expressive male Chinese voice",
+            tags=("male", "bright", "energetic", "expressive"),
+            languages=("zh",),
+            visibility="public",
+            state="trained",
+            task_count=310,
+            like_count=790,
+        ),
+        FishAudioModelSummary(
+            model_id="fish-model-neutral-male",
+            title="Natural Warm Male Mandarin",
+            description="A natural warm conversational male Chinese voice",
+            tags=("male", "natural", "warm", "conversational"),
+            languages=("zh",),
+            visibility="public",
+            state="trained",
+            task_count=295,
+            like_count=720,
+        ),
+    ]
+
+    assignments = assign_speaker_voice_profiles(
+        canonical,
+        settings=settings,
+        fish_model_catalog=fish_catalog,
+    )
+
+    assert assignments["speaker-deep"].speaker_profile["voice_id"] == "fish-model-deep-male"
+    assert assignments["speaker-bright"].speaker_profile["voice_id"] == "fish-model-bright-male"
+    assert assignments["speaker-neutral"].speaker_profile["voice_id"] == "fish-model-neutral-male"
+
+
+def test_engine_backed_voice_onboarder_keeps_preassigned_fish_catalog_voice():
+    settings = build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store"))
+    onboarder = EngineBackedVoiceOnboarder(settings, FailingCloneEngine())
+
+    result = onboarder.onboard_speaker(
+        speaker_id="speaker-12345678",
+        speaker_label="SPEAKER_00",
+        reference_audio_path=Path("/tmp/reference.wav"),
+        reference_duration_seconds=12.0,
+        preview_text="hello there",
+        existing_profile={"voice_id": "fish-model-123", "voice_origin": "fish_audio_catalog"},
+    )
+
+    assert result.provider == "fish_audio_catalog"
+    assert result.status == "ready"
+    assert result.voice_id == "fish-model-123"
+    assert result.metadata["reason"] == "preassigned_catalog_voice"
 
 
 def test_align_segment_audio_fits_overlong_tts_to_target_duration(tmp_path):
@@ -1739,6 +2232,84 @@ def test_align_segment_audio_uses_phrase_mode_when_multiple_phrases_exist(tmp_pa
     assert metadata["fit_status"] in {"good", "acceptable", "review"}
 
 
+def test_align_segment_audio_prefers_detected_tts_pauses_for_phrase_boundaries(tmp_path):
+    settings = build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store")
+    storage = LocalObjectStorage(tmp_path / "object_store")
+    composer = FFmpegMediaComposer(settings, storage)
+
+    raw_path = storage.build_job_path("job1", "artifacts/tts/raw_detected.wav")
+    raw_path.write_bytes(
+        build_piecewise_stub_wav_bytes(
+            [
+                (0.12, 0.0),
+                (0.22, 440.0),
+                (0.12, 0.0),
+                (0.26, 660.0),
+                (0.15, 0.0),
+            ]
+        )
+    )
+
+    artifact, metadata = composer.align_segment_audio(
+        job_id="job1",
+        segment_id="seg-detected",
+        input_audio_uri=storage.path_to_uri(raw_path),
+        target_duration_seconds=0.7,
+        translated_text="First thought, second thought.",
+        source_words=[
+            {"word": "first", "start_seconds": 0.0, "end_seconds": 0.18},
+            {"word": "thought", "start_seconds": 0.19, "end_seconds": 0.42},
+            {"word": "second", "start_seconds": 0.78, "end_seconds": 0.96},
+            {"word": "thought", "start_seconds": 0.97, "end_seconds": 1.16},
+        ],
+    )
+
+    assert artifact.path.exists()
+    assert metadata["phrase_mode"] == "multi"
+    assert metadata["phrase_chunk_strategy"] == "tts-silence-detected-exact"
+    assert abs(probe_duration_seconds(artifact.path) - 0.7) < 0.06
+
+
+def test_align_segment_audio_merges_extra_detected_tts_spans_by_phrase_targets(tmp_path):
+    settings = build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store")
+    storage = LocalObjectStorage(tmp_path / "object_store")
+    composer = FFmpegMediaComposer(settings, storage)
+
+    raw_path = storage.build_job_path("job1", "artifacts/tts/raw_detected_merge.wav")
+    raw_path.write_bytes(
+        build_piecewise_stub_wav_bytes(
+            [
+                (0.10, 0.0),
+                (0.16, 440.0),
+                (0.10, 0.0),
+                (0.13, 520.0),
+                (0.10, 0.0),
+                (0.20, 680.0),
+                (0.14, 0.0),
+            ]
+        )
+    )
+
+    artifact, metadata = composer.align_segment_audio(
+        job_id="job1",
+        segment_id="seg-detected-merge",
+        input_audio_uri=storage.path_to_uri(raw_path),
+        target_duration_seconds=0.62,
+        translated_text="Short setup, longer payoff.",
+        source_words=[
+            {"word": "short", "start_seconds": 0.0, "end_seconds": 0.16},
+            {"word": "setup", "start_seconds": 0.17, "end_seconds": 0.34},
+            {"word": "longer", "start_seconds": 0.82, "end_seconds": 1.02},
+            {"word": "payoff", "start_seconds": 1.03, "end_seconds": 1.28},
+        ],
+    )
+
+    assert artifact.path.exists()
+    assert metadata["phrase_mode"] == "multi"
+    assert metadata["phrase_chunk_strategy"] == "tts-silence-detected-merged"
+    assert abs(probe_duration_seconds(artifact.path) - 0.62) < 0.06
+
+
 def test_mix_segment_audio_does_not_extend_past_background_when_aligned_clip_fits_slot(tmp_path):
     settings = build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store")
     storage = LocalObjectStorage(tmp_path / "object_store")
@@ -1794,6 +2365,44 @@ def test_build_overlap_aware_mix_inputs_reduces_gain_for_overlaps():
     assert inputs[0].gain < 1.0
     assert inputs[1].gain < 1.0
     assert inputs[2].gain == 1.0
+
+
+def test_calibrate_mix_levels_matches_original_foreground_and_background_strength(tmp_path):
+    settings = build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store")
+    storage = LocalObjectStorage(tmp_path / "object_store")
+    composer = FFmpegMediaComposer(settings, storage)
+
+    background_path = storage.build_job_path("job-cal", "artifacts/background.wav")
+    source_path = storage.build_job_path("job-cal", "artifacts/source.wav")
+    dubbed_path = storage.build_job_path("job-cal", "artifacts/aligned_tts/tts.wav")
+
+    background_bytes = build_stub_wav_bytes(duration_seconds=2.0, frequency_hz=220.0, amplitude=0.05)
+    original_speech_bytes = build_stub_wav_bytes(duration_seconds=0.7, frequency_hz=660.0, amplitude=0.16)
+    dubbed_bytes = build_stub_wav_bytes(duration_seconds=0.7, frequency_hz=880.0, amplitude=0.08)
+
+    background_path.write_bytes(background_bytes)
+    source_path.write_bytes(mix_stub_wav_bytes(background_bytes, original_speech_bytes, offset_seconds=0.4))
+    dubbed_path.write_bytes(dubbed_bytes)
+
+    calibration = composer.calibrate_mix_levels(
+        reference_source_audio_uri=storage.path_to_uri(source_path),
+        background_audio_uri=storage.path_to_uri(background_path),
+        segment_audio_inputs=[
+            SegmentMixInput(
+                uri=storage.path_to_uri(dubbed_path),
+                offset_seconds=0.4,
+                gain=1.0,
+                reference_end_seconds=1.1,
+            )
+        ],
+        background_gain=0.22,
+        tts_gain=1.0,
+    )
+
+    assert calibration.background_gain > 0.85
+    assert calibration.background_gain < 1.15
+    assert calibration.segment_audio_inputs[0].gain > 1.5
+    assert calibration.diagnostics["background"]["mode"] == "measured-nonspeech"
 
 
 def test_build_background_audio_provider_selects_expected_adapter(tmp_path):
@@ -2100,6 +2709,31 @@ def test_enrich_canonical_job_understanding_adds_voice_hints_paragraphs_and_revi
     assert "fit_too_short" in enriched.segments[1].diagnostics["review_reasons"]
 
 
+def test_local_expression_analyzer_emits_fish_relevant_tone_and_effect_hints(tmp_path):
+    analyzer = LocalExpressionAnalyzer()
+    audio_path = tmp_path / "laughing.wav"
+    audio_path.write_bytes(
+        build_piecewise_stub_wav_bytes(
+            [
+                (0.08, 0.0),
+                (0.18, 480.0),
+                (0.08, 0.0),
+                (0.18, 520.0),
+            ]
+        )
+    )
+
+    result = analyzer.analyze(
+        audio_path,
+        transcript_text="Ha ha, we made it!",
+        sentiment_hint={"label": "POSITIVE"},
+    )
+
+    assert result.features["fish_emotion_hint"] in {"relaxed", "excited", "confident"}
+    assert result.features["audio_effect_hint"] == "laughing"
+    assert result.features["tone_hint"] in {None, "soft tone", "in a hurry tone", "whispering"}
+
+
 def test_assemblyai_submit_retries_with_universal_2_on_universal_3_pro_sentiment_error(tmp_path, monkeypatch):
     settings = replace(
         build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store"),
@@ -2129,6 +2763,7 @@ def test_assemblyai_submit_retries_with_universal_2_on_universal_3_pro_sentiment
             "speech_models": ["universal-3-pro", "universal-2"],
             "speaker_labels": True,
             "sentiment_analysis": True,
+            "prompt": "Test AssemblyAI prompt",
             "language_code": "zh",
         },
         {
@@ -2136,6 +2771,7 @@ def test_assemblyai_submit_retries_with_universal_2_on_universal_3_pro_sentiment
             "speech_models": ["universal-3-pro", "universal-2"],
             "speaker_labels": True,
             "sentiment_analysis": False,
+            "prompt": "Test AssemblyAI prompt",
             "language_code": "zh",
         },
     ]
@@ -2172,6 +2808,7 @@ def test_assemblyai_submit_retries_without_sentiment_when_language_rejects_it(tm
             "speech_models": ["universal-2"],
             "speaker_labels": True,
             "sentiment_analysis": True,
+            "prompt": "Test AssemblyAI prompt",
             "language_code": "zh",
         },
         {
@@ -2179,8 +2816,40 @@ def test_assemblyai_submit_retries_without_sentiment_when_language_rejects_it(tm
             "speech_models": ["universal-2"],
             "speaker_labels": True,
             "sentiment_analysis": False,
+            "prompt": "Test AssemblyAI prompt",
             "language_code": "zh",
         },
+    ]
+
+
+def test_assemblyai_transcriber_submit_includes_prompt(tmp_path, monkeypatch):
+    settings = replace(
+        build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store"),
+        assemblyai_api_key="test-assembly-key",
+    )
+    from voxdubbing.infrastructure.assemblyai import AssemblyAITranscriber
+
+    transcriber = AssemblyAITranscriber(settings)
+    seen_payloads: list[dict] = []
+
+    def fake_submit(payload):
+        seen_payloads.append(dict(payload))
+        return {"id": "tr_asr"}
+
+    monkeypatch.setattr(transcriber, "_submit_transcript_payload", fake_submit)
+
+    transcript_id = transcriber._submit_transcript("https://example.test/audio.wav", language_code="zh")
+
+    assert transcript_id == "tr_asr"
+    assert seen_payloads == [
+        {
+            "audio_url": "https://example.test/audio.wav",
+            "speech_models": ["universal-3-pro", "universal-2"],
+            "speaker_labels": False,
+            "sentiment_analysis": False,
+            "prompt": "Test AssemblyAI prompt",
+            "language_code": "zh",
+        }
     ]
 
 

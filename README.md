@@ -122,6 +122,7 @@ docs/                          Working architecture and roadmap notes
 - `VOXDUBBING_ASR_PROVIDER=whisperx` uses WhisperX segment ASR.
 - `VOXDUBBING_ASR_PROVIDER=fish_audio` uses Fish Audio full-audio speech-to-text, stores `artifacts/speech/fish_audio_full_transcript.json`, and projects that transcript back onto diarized segments for the rest of the pipeline.
 - `VOXDUBBING_DIARIZATION_PROVIDER=assemblyai` plus `VOXDUBBING_ASR_PROVIDER=assemblyai` keeps the one-shot AssemblyAI speech-understanding path and still falls back from `universal-3-pro` to `universal-2` when the `sentiment_analysis` language limitation is hit.
+- AssemblyAI requests now also support a configurable `VOXDUBBING_ASSEMBLYAI_PROMPT`. The default repo setting uses a conservative Universal-3 Pro prompt that asks for verbatim multilingual transcription, disfluencies, code-switching preservation, and `[unclear]` marking for uncertain audio.
 - A useful hybrid option is:
   - `VOXDUBBING_DIARIZATION_PROVIDER=pyannote`
   - `VOXDUBBING_ASR_PROVIDER=assemblyai`
@@ -150,6 +151,7 @@ docs/                          Working architecture and roadmap notes
 - `TTS` now also builds a compact canonical context package per segment before synthesis. That planning layer can use speaker voice-family hints, delivery hints, nearby dialogue, and review flags to adjust voice selection and synthesis controls before the engine request is made, instead of treating each line as isolated text.
 - `VOXDUBBING_TTS_SYNTHESIS_MODE=dialogue` enables a Fish Audio `s2-pro` path that batches each conversation window into one multi-speaker TTS request using `<|speaker:n|>` tags. This lets the engine synthesize a dialogue window as one holistic clip instead of one line at a time.
 - For Fish dialogue mode, set `VOXDUBBING_FISH_AUDIO_REFERENCE_IDS` to a comma-separated list of Fish voice model IDs. Those IDs are used directly as dialogue speaker references and are independent from the older MiniMax-style voice catalog values.
+- When Fish reference IDs are not pinned manually, the worker can now query the Fish model catalog and cast a similar existing Fish voice per speaker from canonical speaker hints instead of cloning by default. The selected Fish model IDs are stored in speaker `voice_profile` and reused for dialogue TTS.
 - completed jobs now emit `artifacts/understanding/canonical_job_understanding.json`, the first version of the provider-neutral canonical metadata layer for future translation and TTS planning work.
 - when AssemblyAI is used for ASR, completed jobs also emit `artifacts/speech/assemblyai_full_transcript.json`, and the canonical metadata layer now links that full-audio speech artifact through `media.speech_metadata_uri`.
 - `ALIGN` is now a light-touch fit-evaluation stage. It preserves the synthesized waveform by default, records duration-fit metadata, and avoids post-TTS tempo manipulation unless you explicitly redesign that behavior later.

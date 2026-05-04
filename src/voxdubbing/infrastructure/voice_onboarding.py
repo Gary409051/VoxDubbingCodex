@@ -69,6 +69,19 @@ class EngineBackedVoiceOnboarder(VoiceOnboarder):
         preview_text: str,
         existing_profile: dict[str, Any],
     ) -> VoiceOnboardingResult:
+        existing_voice_id = str(existing_profile.get("voice_id") or "").strip()
+        existing_voice_origin = str(existing_profile.get("voice_origin") or "").strip().lower()
+        if existing_voice_id and existing_voice_origin in {"fish_audio_catalog", "fish_audio_manual_reference"}:
+            return VoiceOnboardingResult(
+                provider=existing_voice_origin,
+                status="ready",
+                voice_id=existing_voice_id,
+                metadata={
+                    "reason": "preassigned_catalog_voice",
+                    "reference_audio_path": str(reference_audio_path) if reference_audio_path else None,
+                    "reference_duration_seconds": round(reference_duration_seconds, 3),
+                },
+            )
         if reference_audio_path is None:
             return self._fallback.onboard_speaker(
                 speaker_id=speaker_id,

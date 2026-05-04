@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 import statistics
 import wave
 from array import array
@@ -79,6 +80,9 @@ def _compute_expression_features(
             "energy_variability": 0.0,
             "intensity_hint": "quiet",
             "emotion_hint": _emotion_hint(sentiment_hint=sentiment_hint, intensity_hint="quiet"),
+            "fish_emotion_hint": "calm",
+            "tone_hint": "soft tone",
+            "audio_effect_hint": None,
         }
 
     frame_size = max(1, int(sample_rate * 0.02))
@@ -119,6 +123,14 @@ def _compute_expression_features(
     speaking_rate_wps = round(word_count / active_duration, 3) if word_count else 0.0
 
     intensity_hint = _classify_intensity(avg_rms=avg_rms, peak_rms=peak_rms)
+    emotion_hint = _emotion_hint(sentiment_hint=sentiment_hint, intensity_hint=intensity_hint)
+    tone_hint = _tone_hint(
+        avg_rms=avg_rms,
+        peak_rms=peak_rms,
+        intensity_hint=intensity_hint,
+        speaking_rate_wps=speaking_rate_wps,
+        voiced_ratio=voiced_ratio,
+    )
     features = {
         "duration_seconds": round(duration_seconds, 3),
         "avg_rms": round(avg_rms, 4),
@@ -131,7 +143,14 @@ def _compute_expression_features(
         "voiced_ratio": round(voiced_ratio, 3),
         "energy_variability": round(statistics.pstdev(frame_rms) if len(frame_rms) >= 2 else 0.0, 4),
         "intensity_hint": intensity_hint,
-        "emotion_hint": _emotion_hint(sentiment_hint=sentiment_hint, intensity_hint=intensity_hint),
+        "emotion_hint": emotion_hint,
+        "fish_emotion_hint": _fish_emotion_hint(
+            emotion_hint=emotion_hint,
+            intensity_hint=intensity_hint,
+            sentiment_hint=sentiment_hint,
+        ),
+        "tone_hint": tone_hint,
+        "audio_effect_hint": _audio_effect_hint(transcript_text),
     }
     if sentiment_hint:
         features["sentiment_hint"] = sentiment_hint
@@ -180,3 +199,69 @@ def _emotion_hint(*, sentiment_hint: dict[str, Any] | None, intensity_hint: str)
     if intensity_hint == "quiet":
         return "calm"
     return "neutral"
+
+
+def _fish_emotion_hint(
+    *,
+    emotion_hint: str,
+    intensity_hint: str,
+    sentiment_hint: dict[str, Any] | None,
+) -> str | None:
+    normalized_emotion = str(emotion_hint or "").strip().lower()
+    sentiment_label = str((sentiment_hint or {}).get("label") or "").upper()
+    if normalized_emotion == "excited":
+        return "excited"
+    if normalized_emotion == "warm":
+        return "empathetic" if sentiment_label == "NEGATIVE" else "relaxed"
+    if normalized_emotion == "tense":
+        return "frustrated" if intensity_hint == "strong" else "anxious"
+    if normalized_emotion == "somber":
+        return "sad"
+    if normalized_emotion == "calm":
+        return "calm"
+    if normalized_emotion == "emphatic":
+        return "determined" if sentiment_label == "NEGATIVE" else "confident"
+    if sentiment_label == "POSITIVE":
+        return "confident" if intensity_hint != "quiet" else "relaxed"
+    if sentiment_label == "NEGATIVE":
+        return "frustrated" if intensity_hint == "strong" else "worried"
+    return None
+
+
+def _tone_hint(
+    *,
+    avg_rms: float,
+    peak_rms: float,
+    intensity_hint: str,
+    speaking_rate_wps: float,
+    voiced_ratio: float,
+) -> str | None:
+    if peak_rms < 0.035 and avg_rms < 0.012 and voiced_ratio <= 0.55:
+        return "whispering"
+    if peak_rms > 0.24 or avg_rms > 0.1:
+        return "shouting"
+    if speaking_rate_wps >= 3.7:
+        return "in a hurry tone"
+    if intensity_hint == "quiet":
+        return "soft tone"
+    return None
+
+
+def _audio_effect_hint(transcript_text: str) -> str | None:
+    normalized = str(transcript_text or "").strip().lower()
+    if not normalized:
+        return None
+
+    patterns = [
+        ("laughing", r"(?:\bha(?:\s|-)?ha\b|\bhaha+\b|哈\s*哈|哈哈+)"),
+        ("chuckling", r"(?:\bheh(?:\s|-)?heh\b|\bhehe+\b)"),
+        ("sighing", r"(?:\bsigh(?:ing)?\b|唉|哎)"),
+        ("groaning", r"(?:\bugh\b|\bgroan(?:ing)?\b)"),
+        ("panting", r"(?:\bhuff\b|\bpuff\b|\bpant(?:ing)?\b)"),
+        ("gasping", r"(?:\bgasp(?:ing)?\b)"),
+        ("yawning", r"(?:\byawn(?:ing)?\b)"),
+    ]
+    for effect, pattern in patterns:
+        if re.search(pattern, normalized):
+            return effect
+    return None

@@ -4,12 +4,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from voxdubbing.infrastructure.canonical import CanonicalJobUnderstanding
+from voxdubbing.infrastructure.fish_audio_models import FishAudioModelSummary
 from voxdubbing.infrastructure.settings import Settings
 from voxdubbing.infrastructure.voice_engines import (
     TTSResult,
     VoiceEngine,
     StubVoiceEngine,
     _build_voice_setting,
+    build_fish_expression_prefix,
     build_voice_engine,
     resolve_tts_engine_name,
 )
@@ -212,11 +214,13 @@ def assign_speaker_voice_profiles(
     *,
     settings: Settings,
     existing_profiles: dict[str, dict[str, Any]] | None = None,
+    fish_model_catalog: list[FishAudioModelSummary] | None = None,
 ) -> dict[str, SpeakerVoiceAssignment]:
     existing_profiles = existing_profiles or {}
     family_state: dict[str, int] = {"male": 0, "female": 0, "unknown": 0}
     assignments: dict[str, SpeakerVoiceAssignment] = {}
     fish_reference_ids = settings.fish_audio_reference_ids if resolve_tts_engine_name(settings) == "fish_audio" else ()
+    used_fish_model_ids: set[str] = set()
     for speaker_index, speaker in enumerate(canonical.speakers):
         current_profile = dict(existing_profiles.get(speaker.speaker_id) or speaker.voice_profile or {})
         voice_family_hint = str(speaker.demographic_hints.get("voice_family_hint") or "")
@@ -225,6 +229,39 @@ def assign_speaker_voice_profiles(
         if fish_reference_ids:
             candidate_voice_id = fish_reference_ids[speaker_index % len(fish_reference_ids)]
             assignment_strategy = "fish-reference-catalog"
+            voice_origin = "fish_audio_manual_reference"
+            onboarding_status = "catalog-ready"
+            assignment_notes_extra: dict[str, Any] = {}
+        elif fish_model_catalog and resolve_tts_engine_name(settings) == "fish_audio":
+            selected_model = _select_fish_catalog_model_for_speaker(
+                fish_model_catalog,
+                speaker=speaker,
+                family=family,
+                target_language=canonical.target_language,
+                used_model_ids=used_fish_model_ids,
+            )
+            if selected_model is not None:
+                candidate_voice_id = selected_model.model_id
+                assignment_strategy = "fish-model-casting"
+                voice_origin = "fish_audio_catalog"
+                onboarding_status = "catalog-ready"
+                used_fish_model_ids.add(selected_model.model_id)
+                assignment_notes_extra = {
+                    "fish_model_title": selected_model.title,
+                    "fish_model_tags": list(selected_model.tags),
+                    "fish_model_languages": list(selected_model.languages),
+                }
+            else:
+                candidate_voice_id = _select_catalog_voice_for_family(
+                    settings,
+                    current_voice_id=str(current_profile.get("voice_id") or settings.tts_voice_id),
+                    family=family,
+                    family_index=family_index,
+                )
+                assignment_strategy = "canonical-speaker-hints"
+                voice_origin = current_profile.get("voice_origin", "catalog")
+                onboarding_status = current_profile.get("onboarding_status", "catalog-ready")
+                assignment_notes_extra = {}
         else:
             candidate_voice_id = _select_catalog_voice_for_family(
                 settings,
@@ -233,6 +270,9 @@ def assign_speaker_voice_profiles(
                 family_index=family_index,
             )
             assignment_strategy = "canonical-speaker-hints"
+            voice_origin = current_profile.get("voice_origin", "catalog")
+            onboarding_status = current_profile.get("onboarding_status", "catalog-ready")
+            assignment_notes_extra = {}
         family_state[family] += 1
         pitch_bias, speed_bias, volume_bias = _speaker_bias_pattern(settings, family_index)
         assignment_notes = {
@@ -243,6 +283,7 @@ def assign_speaker_voice_profiles(
             "assignment_strategy": assignment_strategy,
             "resolved_voice_id": candidate_voice_id,
             "speaker_index": speaker_index + 1,
+            **assignment_notes_extra,
         }
         assignments[speaker.speaker_id] = SpeakerVoiceAssignment(
             speaker_id=speaker.speaker_id,
@@ -250,8 +291,8 @@ def assign_speaker_voice_profiles(
                 **current_profile,
                 "voice_id": candidate_voice_id,
                 "voice_index": speaker_index + 1,
-                "voice_origin": current_profile.get("voice_origin", "catalog"),
-                "onboarding_status": current_profile.get("onboarding_status", "catalog-ready"),
+                "voice_origin": voice_origin,
+                "onboarding_status": onboarding_status,
                 "pitch_bias": int(current_profile.get("pitch_bias", pitch_bias)),
                 "speed_bias": round(float(current_profile.get("speed_bias", speed_bias)), 3),
                 "volume_bias": round(float(current_profile.get("volume_bias", volume_bias)), 3),
@@ -463,6 +504,218 @@ def _select_catalog_voice_for_family(
     return current_voice_id
 
 
+def _select_fish_catalog_model_for_speaker(
+    models: list[FishAudioModelSummary],
+    *,
+    speaker: Any,
+    family: str,
+    target_language: str,
+    used_model_ids: set[str],
+) -> FishAudioModelSummary | None:
+    ranked = sorted(
+        models,
+        key=lambda model: _fish_model_score(
+            model,
+            speaker=speaker,
+            family=family,
+            target_language=target_language,
+            used_model_ids=used_model_ids,
+        ),
+        reverse=True,
+    )
+    if not ranked:
+        return None
+    best = ranked[0]
+    best_score = _fish_model_score(
+        best,
+        speaker=speaker,
+        family=family,
+        target_language=target_language,
+        used_model_ids=used_model_ids,
+    )
+    if best_score <= 0.0:
+        return None
+    return best
+
+
+def _fish_model_score(
+    model: FishAudioModelSummary,
+    *,
+    speaker: Any,
+    family: str,
+    target_language: str,
+    used_model_ids: set[str],
+) -> float:
+    searchable = " ".join(
+        [
+            model.title.lower(),
+            model.description.lower(),
+            " ".join(tag.lower() for tag in model.tags),
+            " ".join(language.lower() for language in model.languages),
+        ]
+    )
+    score = 0.0
+    target_language_normalized = target_language.strip().lower()
+    target_language_short = target_language_normalized.split("-")[0]
+    model_languages = {language.lower() for language in model.languages}
+    if target_language_normalized in model_languages or target_language_short in model_languages:
+        score += 4.0
+    elif target_language_short and target_language_short in searchable:
+        score += 2.0
+
+    model_family = _fish_model_family(model)
+    if family != "unknown":
+        if model_family == family:
+            score += 4.0
+        elif model_family is not None:
+            score -= 3.0
+
+    for token in _fish_speaker_profile_tokens(speaker):
+        if token in searchable:
+            score += 1.25
+
+    popularity_bonus = min(float(model.task_count) / 200.0, 1.5) + min(float(model.like_count) / 500.0, 1.0)
+    score += popularity_bonus
+
+    if model.visibility == "private":
+        score -= 0.5
+    if model.state != "trained":
+        score -= 0.5
+    if model.model_id in used_model_ids:
+        score -= 2.5
+    return score
+
+
+def _fish_model_family(model: FishAudioModelSummary) -> str | None:
+    searchable = " ".join(
+        [
+            model.title.lower(),
+            model.description.lower(),
+            " ".join(tag.lower() for tag in model.tags),
+        ]
+    )
+    female_tokens = ("female", "woman", "girl", "lady", "shaonv", "yujie")
+    male_tokens = ("male", "man", "boy", "gentleman", "qingse", "jingying")
+    if any(token in searchable for token in female_tokens):
+        return "female"
+    if any(token in searchable for token in male_tokens):
+        return "male"
+    return None
+
+
+def _fish_speaker_profile_tokens(speaker: Any) -> list[str]:
+    hints = dict(getattr(speaker, "demographic_hints", {}) or {})
+    acoustic = dict(getattr(speaker, "acoustic_profile", {}) or {})
+    return _fish_delivery_tokens(
+        delivery_hint=str(hints.get("delivery_hint") or ""),
+        pitch_band_hint=str(hints.get("pitch_band_hint") or ""),
+        voice_family_hint=str(hints.get("voice_family_hint") or ""),
+        pace_hint=str(hints.get("pace_hint") or ""),
+        energy_hint=str(hints.get("energy_hint") or ""),
+        resonance_hint=str(hints.get("resonance_hint") or ""),
+        expressiveness_hint=str(hints.get("expressiveness_hint") or ""),
+        relative_pitch_hint=str(hints.get("relative_pitch_hint") or ""),
+        relative_pace_hint=str(hints.get("relative_pace_hint") or ""),
+        relative_energy_hint=str(hints.get("relative_energy_hint") or ""),
+        speaking_rate_wps=acoustic.get("speaking_rate_wps"),
+        pitch_median_hz=acoustic.get("pitch_median_hz"),
+    )
+
+
+def _fish_delivery_tokens(
+    *,
+    delivery_hint: str,
+    pitch_band_hint: str,
+    voice_family_hint: str,
+    pace_hint: str,
+    energy_hint: str,
+    resonance_hint: str,
+    expressiveness_hint: str,
+    relative_pitch_hint: str,
+    relative_pace_hint: str,
+    relative_energy_hint: str,
+    speaking_rate_wps: Any,
+    pitch_median_hz: Any,
+) -> list[str]:
+    tokens: list[str] = []
+    normalized_delivery = delivery_hint.strip().lower()
+    normalized_pitch = pitch_band_hint.strip().lower()
+    normalized_family_hint = voice_family_hint.strip().lower()
+    normalized_pace = pace_hint.strip().lower()
+    normalized_energy = energy_hint.strip().lower()
+    normalized_resonance = resonance_hint.strip().lower()
+    normalized_expressiveness = expressiveness_hint.strip().lower()
+    normalized_relative_pitch = relative_pitch_hint.strip().lower()
+    normalized_relative_pace = relative_pace_hint.strip().lower()
+    normalized_relative_energy = relative_energy_hint.strip().lower()
+    mapping = {
+        "warm": ["warm", "gentle", "soft"],
+        "calm": ["calm", "soft", "relaxed"],
+        "emphatic": ["energetic", "confident", "strong"],
+        "excited": ["energetic", "bright", "lively"],
+        "somber": ["deep", "serious", "calm"],
+        "tense": ["serious", "intense"],
+    }
+    tokens.extend(mapping.get(normalized_delivery, []))
+    if normalized_pitch in {"low", "very_low"}:
+        tokens.extend(["deep", "low"])
+    elif normalized_pitch in {"high", "very_high"}:
+        tokens.extend(["bright", "high"])
+    if "bright" in normalized_family_hint:
+        tokens.append("bright")
+    pace_mapping = {
+        "measured": ["measured", "calm", "narration"],
+        "balanced": ["natural", "conversational"],
+        "quick": ["quick", "energetic", "lively"],
+    }
+    tokens.extend(pace_mapping.get(normalized_pace, []))
+    energy_mapping = {
+        "quiet": ["soft", "gentle"],
+        "medium": ["natural"],
+        "strong": ["strong", "powerful", "confident"],
+    }
+    tokens.extend(energy_mapping.get(normalized_energy, []))
+    resonance_mapping = {
+        "deep": ["deep", "low", "rich"],
+        "neutral": ["natural"],
+        "bright": ["bright", "clear"],
+    }
+    tokens.extend(resonance_mapping.get(normalized_resonance, []))
+    expressiveness_mapping = {
+        "steady": ["steady", "smooth"],
+        "moderate": ["natural"],
+        "dynamic": ["dynamic", "expressive", "animated"],
+    }
+    tokens.extend(expressiveness_mapping.get(normalized_expressiveness, []))
+    if normalized_relative_pitch == "deepest":
+        tokens.extend(["deep", "low"])
+    elif normalized_relative_pitch == "brightest":
+        tokens.extend(["bright", "high"])
+    if normalized_relative_pace == "most_measured":
+        tokens.extend(["measured", "calm"])
+    elif normalized_relative_pace == "quickest":
+        tokens.extend(["quick", "energetic"])
+    if normalized_relative_energy == "softest":
+        tokens.extend(["soft", "gentle"])
+    elif normalized_relative_energy == "strongest":
+        tokens.extend(["strong", "powerful"])
+    try:
+        if float(speaking_rate_wps or 0.0) >= 3.4:
+            tokens.extend(["quick", "energetic"])
+        elif 0.0 < float(speaking_rate_wps or 0.0) <= 2.1:
+            tokens.extend(["measured", "calm"])
+    except (TypeError, ValueError):
+        pass
+    try:
+        if float(pitch_median_hz or 0.0) >= 230:
+            tokens.extend(["bright", "clear"])
+        elif 0.0 < float(pitch_median_hz or 0.0) <= 145:
+            tokens.extend(["deep", "rich"])
+    except (TypeError, ValueError):
+        pass
+    return list(dict.fromkeys(token for token in tokens if token))
+
+
 def _speaker_bias_pattern(settings: Settings, index: int) -> tuple[int, float, float]:
     pattern = (
         (0, 0.00, 0.00),
@@ -534,7 +787,10 @@ def _split_dialogue_window_into_batches(
             speaker_id = segment.speaker_id or ""
             speaker_index = speaker_index_lookup.get(speaker_id, 0)
             segment_text = segment.translated_text.strip()
-            cue = _fish_dialogue_style_cue(segment.expression_summary or {})
+            cue = _fish_dialogue_style_cue(
+                segment.expression_summary or {},
+                model=settings.fish_audio_tts_model,
+            )
             if cue:
                 segment_text = f"{cue} {segment_text}"
             text_parts.append(f"<|speaker:{speaker_index}|>{segment_text}")
@@ -573,6 +829,7 @@ def _build_style_adjustments(
 ) -> dict[str, Any]:
     emotion_hint = _normalize_style_hint(expression_features.get("emotion_hint")) or "neutral"
     intensity_hint = _normalize_intensity_hint(expression_features.get("intensity_hint")) or "medium"
+    tone_hint = _normalize_tone_hint(expression_features.get("tone_hint"))
     leading_pause_ms = _coerce_float(expression_features.get("pause_leading_ms"))
     trailing_pause_ms = _coerce_float(expression_features.get("pause_trailing_ms"))
     total_edge_pause_ms = leading_pause_ms + trailing_pause_ms
@@ -611,6 +868,19 @@ def _build_style_adjustments(
         pitch_delta += delta[2]
         if intensity_hint != "medium":
             style_sources.append(f"intensity:{intensity_hint}")
+
+    tone_adjustments = {
+        "whispering": (-0.02, -0.12, 0),
+        "soft tone": (-0.02, -0.08, 0),
+        "in a hurry tone": (0.06, 0.0, 0),
+        "shouting": (0.02, 0.08, 1),
+    }
+    delta = tone_adjustments.get(tone_hint)
+    if delta:
+        speed_delta += delta[0]
+        volume_delta += delta[1]
+        pitch_delta += delta[2]
+        style_sources.append(f"tone:{tone_hint}")
 
     normalized_pitch_band = str(pitch_band_hint or "").strip().lower()
     if normalized_pitch_band == "low":
@@ -682,6 +952,19 @@ def _normalize_intensity_hint(value: Any) -> str | None:
     return aliases.get(normalized, normalized)
 
 
+def _normalize_tone_hint(value: Any) -> str | None:
+    normalized = str(value or "").strip().lower()
+    if not normalized:
+        return None
+    aliases = {
+        "softly": "soft tone",
+        "hurried": "in a hurry tone",
+        "urgent": "in a hurry tone",
+        "loud": "shouting",
+    }
+    return aliases.get(normalized, normalized)
+
+
 def _coerce_float(value: Any) -> float:
     try:
         return float(value or 0.0)
@@ -693,25 +976,15 @@ def _clamp(value: float, lower: float, upper: float) -> float:
     return max(lower, min(upper, value))
 
 
-def _fish_dialogue_style_cue(expression_summary: dict[str, Any]) -> str | None:
-    emotion_hint = _normalize_style_hint(expression_summary.get("emotion_hint"))
+def _fish_dialogue_style_cue(expression_summary: dict[str, Any], *, model: str) -> str | None:
+    prefix = build_fish_expression_prefix(expression_summary, model=model)
+    if prefix:
+        return prefix
     intensity_hint = _normalize_intensity_hint(expression_summary.get("intensity_hint"))
-    if emotion_hint == "excited":
-        return "[excited]"
-    if emotion_hint == "somber":
-        return "[sad]"
-    if emotion_hint == "tense":
-        return "[tense]"
-    if emotion_hint == "warm":
-        return "[warmly]"
-    if emotion_hint == "calm":
-        return "[calmly]"
-    if emotion_hint == "emphatic":
-        return "[emphasis]"
     if intensity_hint == "quiet":
-        return "[softly]"
+        return "[soft tone]" if model.strip().lower() != "s1" else "(soft tone)"
     if intensity_hint == "strong":
-        return "[with energy]"
+        return "[confident]" if model.strip().lower() != "s1" else "(confident)"
     return None
 
 

@@ -392,8 +392,13 @@ class FishAudioVoiceEngine(VoiceEngine):
             )
 
         voice_setting = _build_voice_setting(self._settings, expression_features or {}, speaker_profile or {})
+        rendered_text = build_fish_expressive_text(
+            text,
+            expression_features or {},
+            model=self._settings.fish_audio_tts_model,
+        )
         payload: dict[str, Any] = {
-            "text": text,
+            "text": rendered_text,
             "reference_id": str((speaker_profile or {}).get("voice_id") or self._settings.tts_voice_id),
             "format": self._settings.tts_output_format,
             "sample_rate": self._settings.tts_sample_rate_hz,
@@ -426,6 +431,7 @@ class FishAudioVoiceEngine(VoiceEngine):
                 "model": self._settings.fish_audio_tts_model,
                 "voice_setting": voice_setting,
                 "speaker_profile": speaker_profile or {},
+                "rendered_text": rendered_text,
                 "target_language": target_language,
                 "segment_duration_seconds": segment_duration_seconds,
             },
@@ -795,6 +801,91 @@ def _fish_volume_from_voice_setting(volume_scale: float) -> int:
     # Fish Audio uses a decibel-like integer range from -20 to 20.
     adjusted = round((volume_scale - 1.0) * 20)
     return int(_clamp(adjusted, -20, 20))
+
+
+def build_fish_expressive_text(text: str, expression_features: dict[str, Any], *, model: str) -> str:
+    cleaned = text.strip()
+    if not cleaned:
+        return text
+    prefix = build_fish_expression_prefix(expression_features, model=model)
+    if not prefix:
+        return text
+    return f"{prefix} {cleaned}"
+
+
+def build_fish_expression_prefix(expression_features: dict[str, Any], *, model: str) -> str:
+    tags = _collect_fish_expression_tags(expression_features, model=model)
+    return "".join(tags[:3])
+
+
+def _collect_fish_expression_tags(expression_features: dict[str, Any], *, model: str) -> list[str]:
+    emotion_hint = str(
+        expression_features.get("fish_emotion_hint")
+        or _fish_emotion_fallback(expression_features)
+        or ""
+    ).strip().lower()
+    tone_hint = _normalize_fish_text_tag(expression_features.get("tone_hint"))
+    effect_hint = _normalize_fish_text_tag(expression_features.get("audio_effect_hint"))
+
+    tags: list[str] = []
+    if emotion_hint:
+        tags.append(_format_fish_text_tag(emotion_hint, model=model))
+    if tone_hint and tone_hint != emotion_hint:
+        tags.append(_format_fish_text_tag(tone_hint, model=model))
+    if effect_hint and effect_hint not in {emotion_hint, tone_hint}:
+        tags.append(_format_fish_text_tag(effect_hint, model=model))
+    return tags
+
+
+def _fish_emotion_fallback(expression_features: dict[str, Any]) -> str | None:
+    normalized = str(expression_features.get("emotion_hint") or "").strip().lower()
+    mapping = {
+        "excited": "excited",
+        "warm": "empathetic",
+        "tense": "anxious",
+        "somber": "sad",
+        "calm": "calm",
+        "emphatic": "confident",
+    }
+    return mapping.get(normalized)
+
+
+def _normalize_fish_text_tag(value: Any) -> str | None:
+    normalized = str(value or "").strip().lower()
+    if not normalized:
+        return None
+    allowed = {
+        "excited",
+        "calm",
+        "sad",
+        "anxious",
+        "frustrated",
+        "relaxed",
+        "empathetic",
+        "confident",
+        "determined",
+        "worried",
+        "curious",
+        "surprised",
+        "whispering",
+        "soft tone",
+        "in a hurry tone",
+        "shouting",
+        "laughing",
+        "chuckling",
+        "sighing",
+        "groaning",
+        "panting",
+        "gasping",
+        "yawning",
+    }
+    return normalized if normalized in allowed else normalized
+
+
+def _format_fish_text_tag(tag: str, *, model: str) -> str:
+    if model.strip().lower() == "s1":
+        return f"({tag})"
+    return f"[{tag}]"
 
 
 def _build_fish_model_title(*, speaker_label: str, speaker_id: str) -> str:
