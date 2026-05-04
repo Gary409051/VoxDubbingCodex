@@ -1,0 +1,22 @@
+services:
+  api:
+    image: python:3.12-slim
+    working_dir: /app
+    command: sh -c "pip install -e .[asr] && uvicorn voxdubbing.api.main:app --host 0.0.0.0 --port 8000"
+    volumes:
+      - .:/app
+    environment:
+      VOXDUBBING_DATABASE_URL: sqlite:////app/data/voxdubbing.db
+      VOXDUBBING_STORAGE_ROOT: /app/data/object_store
+    ports:
+      - "8000:8000"
+
+  worker:
+    image: python:3.12-slim
+    working_dir: /app
+    command: sh -c "pip install -e .[asr] && python -m voxdubbing.workers.db_worker --poll-interval 1.0"
+    volumes:
+      - .:/app
+    environment:
+      VOXDUBBING_DATABASE_URL: sqlite:////app/data/voxdubbing.db
+      VOXDUBBING_STORAGE_ROOT: /app/data/object_store

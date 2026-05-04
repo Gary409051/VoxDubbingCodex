@@ -1,0 +1,14 @@
+fastapi>=0.115.0
+pydantic>=2.7.0
+sqlalchemy>=2.0.29
+uvicorn>=0.30.0
+python-multipart>=0.0.9
+
+[asr]
+whisperx>=3.8.5
+
+[dev]
+pytest>=8.2.0
+
+[separation]
+demucs>=4.0.1

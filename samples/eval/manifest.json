@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "generated_at": "2026-05-01",
+  "notes": [
+    "This is the Phase 0 evaluation-set manifest.",
+    "File metadata is grounded in the current clips on disk.",
+    "Some semantic annotations are provisional and should be refined after one review pass."
+  ],
+  "clips": [
+    {
+      "clip_id": "eval_01",
+      "filename": "AmyTedx.mp4",
+      "source_language": "en",
+      "target_language": "zh",
+      "duration_seconds": 901.352,
+      "expected_speaker_count": 1,
+      "speaker_profile": "single female speaker",
+      "primary_purpose": "single-speaker calm baseline",
+      "difficulty_tags": ["narration", "steady pacing", "public speaking"],
+      "annotation_status": "provisional",
+      "notes": "Use as a baseline for ASR, translation naturalness, and calm TTS delivery."
+    },
+    {
+      "clip_id": "eval_02",
+      "filename": "BJMillerTed.mp4",
+      "source_language": "en",
+      "target_language": "zh",
+      "duration_seconds": 1147.855,
+      "expected_speaker_count": 1,
+      "speaker_profile": "single male speaker",
+      "primary_purpose": "single-speaker emotional nuance baseline",
+      "difficulty_tags": ["emotional speech", "reflective pacing", "subtle pauses"],
+      "annotation_status": "provisional",
+      "notes": "Use for emotional nuance, pause handling, and expressive TTS quality."
+    },
+    {
+      "clip_id": "eval_03",
+      "filename": "DExam.mp4",
+      "source_language": "zh",
+      "target_language": "en",
+      "duration_seconds": 15.723,
+      "expected_speaker_count": 2,
+      "speaker_profile": "short dialogue clip",
+      "primary_purpose": "short-form dialogue sanity check",
+      "difficulty_tags": ["short clip", "dialogue", "timing sensitivity"],
+      "annotation_status": "provisional",
+      "notes": "Likely useful as a fast smoke benchmark for short dialogue and timing-sensitive delivery."
+    },
+    {
+      "clip_id": "eval_04",
+      "filename": "Elon01.mp4",
+      "source_language": "en",
+      "target_language": "zh",
+      "duration_seconds": 29.246,
+      "expected_speaker_count": 3,
+      "speaker_profile": "three speakers, similar male voices",
+      "primary_purpose": "speaker diarization and speaker identity stress test",
+      "difficulty_tags": ["3 speakers", "similar voices", "speaker merge risk", "voice assignment"],
+      "annotation_status": "provisional",
+      "notes": "This is the current hard clip for speaker separation, refinement, and speaker-to-voice mapping."
+    },
+    {
+      "clip_id": "eval_05",
+      "filename": "mosquito.mp4",
+      "source_language": "zh",
+      "target_language": "en",
+      "duration_seconds": 29.767,
+      "expected_speaker_count": 1,
+      "speaker_profile": "Single speaker, promotional tone",
+      "primary_purpose": "test the tone and style of TTS output for promotional content",
+      "difficulty_tags": ["promotional content", "energetic speech", "marketing style"],
+      "annotation_status": "provisional",
+      "notes": "Clip added to the benchmark set but still needs human review for language, speaker count, and purpose."
+    },
+    {
+      "clip_id": "eval_06",
+      "filename": "test001.mp4",
+      "source_language": "zh",
+      "target_language": "en",
+      "duration_seconds": 58.027,
+      "expected_speaker_count": 1,
+      "speaker_profile": "single female speaker, hurried speech",
+      "primary_purpose": "test the tone and style of TTS output for hurried speech in a single-speaker context",
+      "difficulty_tags": ["hurried speech", "single speaker", "potential ASR challenges"],
+      "annotation_status": "provisional",
+      "notes": "Clip added to the benchmark set but still needs human review for language, speaker count, and evaluation purpose."
+    },
+    {
+      "clip_id": "eval_07",
+      "filename": "test22.mp4",
+      "source_language": "zh",
+      "target_language": "en",
+      "duration_seconds": 43.443,
+      "expected_speaker_count": 1,
+      "speaker_profile": "single female speaker, calm delivery",
+      "primary_purpose": "test the tone and style of TTS output for calm speech in a single-speaker context",
+      "difficulty_tags": ["calm speech", "single speaker", "natural prosody"],
+      "annotation_status": "provisional",
+      "notes": "Clip added to the benchmark set but still needs human review for language, speaker count, and evaluation purpose."
+    }
+  ]
+}

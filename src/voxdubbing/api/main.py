@@ -1,0 +1,866 @@
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import HTMLResponse
+from sqlalchemy import func, select
+from sqlalchemy.orm import selectinload
+
+from voxdubbing.application.pipeline import create_pipeline_run, ensure_task
+from voxdubbing.application.jobs import create_job, get_job_detail
+from voxdubbing.domain.contracts import (
+    DiarizationPreview,
+    DiarizationRefineResponse,
+    DiarizationReviewUpdate,
+    JobCreateRequest,
+    JobDetail,
+)
+from voxdubbing.domain.enums import AssetKind, PipelineStage
+from voxdubbing.infrastructure.database import init_database
+from voxdubbing.infrastructure.diarization_review import (
+    build_diarization_preview_payload,
+    default_diarization_review_payload,
+    load_latest_json_asset,
+)
+from voxdubbing.infrastructure.models import Job, MediaAsset, Segment, Speaker, Task
+from voxdubbing.infrastructure.settings import load_settings
+from voxdubbing.infrastructure.storage import LocalObjectStorage
+from voxdubbing.workers.db_worker import DemoPipelineWorker
+
+
+settings = load_settings()
+SessionLocal = init_database(settings)
+storage = LocalObjectStorage(settings.storage_root)
+app = FastAPI(title="VoxDubbingCodex")
+
+
+@app.get("/", response_class=HTMLResponse)
+def smoke_test_ui() -> str:
+    return _SMOKE_TEST_HTML
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/jobs", response_model=JobDetail)
+async def create_job_endpoint(
+    source_language: str = Form(...),
+    target_language: str = Form(...),
+    profile: str = Form("demo"),
+    auto_start: bool = Form(True),
+    input_uri: str | None = Form(None),
+    file: UploadFile | None = File(None),
+) -> JobDetail:
+    request = JobCreateRequest(
+        source_language=source_language,
+        target_language=target_language,
+        profile=profile,
+        auto_start=auto_start,
+        input_uri=input_uri,
+    )
+    upload_path: Path | None = None
+    upload_name: str | None = None
+
+    if file is not None:
+        suffix = Path(file.filename or "upload.bin").suffix
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+            handle.write(await file.read())
+            upload_path = Path(handle.name)
+        upload_name = file.filename or "upload.bin"
+
+    try:
+        with SessionLocal() as session:
+            job = create_job(
+                session,
+                storage,
+                request,
+                upload_path=upload_path,
+                upload_filename=upload_name,
+            )
+            detail = get_job_detail(session, job.job_id)
+            assert detail is not None
+            return detail
+    finally:
+        if upload_path and upload_path.exists():
+            upload_path.unlink()
+
+
+@app.get("/jobs/{job_id}", response_model=JobDetail)
+def get_job_endpoint(job_id: str) -> JobDetail:
+    with SessionLocal() as session:
+        detail = get_job_detail(session, job_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return detail
+
+
+@app.get("/jobs")
+def list_jobs_endpoint(limit: int = 20) -> dict:
+    with SessionLocal() as session:
+        jobs = session.scalars(
+            select(Job).order_by(Job.created_at.desc()).limit(max(1, min(limit, 100)))
+        ).all()
+        return {
+            "jobs": [
+                {
+                    "job_id": job.job_id,
+                    "status": job.status,
+                    "source_language": job.source_language,
+                    "target_language": job.target_language,
+                    "profile": job.profile,
+                    "created_at": job.created_at.isoformat(),
+                    "updated_at": job.updated_at.isoformat(),
+                }
+                for job in jobs
+            ]
+        }
+
+
+@app.get("/jobs/{job_id}/diarization/preview", response_model=DiarizationPreview)
+def get_diarization_preview_endpoint(job_id: str) -> DiarizationPreview:
+    with SessionLocal() as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        source_audio = _latest_asset(session, job_id, AssetKind.SOURCE_AUDIO.value)
+        speakers = session.scalars(
+            select(Speaker).where(Speaker.job_id == job_id).order_by(Speaker.label.asc())
+        ).all()
+        segments = session.scalars(
+            select(Segment).where(Segment.job_id == job_id).order_by(Segment.start_seconds.asc())
+        ).all()
+        review_payload = _load_diarization_review_payload(session, job_id)
+        source_duration_seconds = 0.0
+        source_audio_path: Path | None = None
+        source_audio_uri: str | None = None
+        if source_audio is not None:
+            source_audio_uri = source_audio.uri
+            source_duration_seconds = float(source_audio.metadata_json.get("duration_seconds") or 0.0)
+            source_audio_path = storage.uri_to_path(source_audio.uri)
+        preview = build_diarization_preview_payload(
+            job_id=job_id,
+            source_audio_uri=source_audio_uri,
+            source_audio_path=source_audio_path,
+            source_duration_seconds=source_duration_seconds,
+            speakers=speakers,
+            segments=segments,
+            origin="current",
+            review_payload=review_payload,
+        )
+        return DiarizationPreview.model_validate(preview)
+
+
+@app.get("/jobs/{job_id}/diarization/review", response_model=DiarizationReviewUpdate)
+def get_diarization_review_endpoint(job_id: str) -> DiarizationReviewUpdate:
+    with SessionLocal() as session:
+        if session.get(Job, job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return DiarizationReviewUpdate.model_validate(_load_diarization_review_payload(session, job_id))
+
+
+@app.put("/jobs/{job_id}/diarization/review", response_model=DiarizationReviewUpdate)
+def update_diarization_review_endpoint(
+    job_id: str,
+    review: DiarizationReviewUpdate = Body(...),
+) -> DiarizationReviewUpdate:
+    with SessionLocal() as session:
+        if session.get(Job, job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        payload = review.model_dump()
+        uri = storage.write_text_artifact(
+            job_id,
+            "artifacts/diarization/review.json",
+            review.model_dump_json(indent=2),
+        )
+        session.add(
+            MediaAsset(
+                asset_id=str(uuid4()),
+                job_id=job_id,
+                kind=AssetKind.DIARIZATION_REVIEW.value,
+                uri=uri,
+                metadata_json={
+                    "expected_speaker_count": payload.get("expected_speaker_count"),
+                    "speaker_hint_count": len(payload.get("speaker_hints") or []),
+                    "boundary_hint_count": len(payload.get("boundary_hints") or []),
+                    "user_confirmed": bool(payload.get("user_confirmed")),
+                },
+            )
+        )
+        session.commit()
+        return review
+
+
+@app.post("/jobs/{job_id}/diarization/refine", response_model=DiarizationRefineResponse)
+def refine_diarization_endpoint(job_id: str) -> DiarizationRefineResponse:
+    with SessionLocal() as session:
+        stmt = (
+            select(Job)
+            .where(Job.job_id == job_id)
+            .options(selectinload(Job.segments))
+        )
+        job = session.scalar(stmt)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        if not job.segments:
+            raise HTTPException(status_code=409, detail="No diarized segments available yet")
+        existing_task = session.scalar(
+            select(Task)
+            .where(
+                Task.job_id == job_id,
+                Task.stage == PipelineStage.SPEAKER_REFINE.value,
+                Task.status.in_(["PENDING", "PROCESSING"]),
+            )
+            .order_by(Task.created_at.asc())
+            .limit(1)
+        )
+        if existing_task is not None:
+            return DiarizationRefineResponse(
+                job_id=job_id,
+                run_id=existing_task.run_id,
+                task_id=existing_task.task_id,
+                status=existing_task.status,
+            )
+        run = create_pipeline_run(session, job)
+        task = ensure_task(session, run, PipelineStage.SPEAKER_REFINE, payload={"trigger": "user_review"})
+        session.commit()
+        return DiarizationRefineResponse(
+            job_id=job_id,
+            run_id=run.run_id,
+            task_id=task.task_id,
+            status=task.status,
+        )
+
+
+@app.post("/jobs/{job_id}/run")
+def run_job_until_idle_endpoint(job_id: str, mode: str = "continue", max_tasks: int = 500) -> dict:
+    with SessionLocal() as session:
+        if session.get(Job, job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+    worker = DemoPipelineWorker(settings=settings)
+    if mode == "review_gate":
+        processed = worker.run_job_stages_until_idle(
+            job_id,
+            allowed_stages={
+                PipelineStage.AUDIO_EXTRACT,
+                PipelineStage.SPEECH_ANALYZE,
+                PipelineStage.DIARIZE,
+            },
+            max_tasks=max_tasks,
+        )
+    elif mode == "refine_only":
+        processed = worker.run_job_stages_until_idle(
+            job_id,
+            allowed_stages={PipelineStage.SPEAKER_REFINE},
+            max_tasks=max_tasks,
+        )
+    elif mode == "continue":
+        processed = worker.run_job_until_idle(job_id, max_tasks=max_tasks)
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported run mode")
+    with SessionLocal() as session:
+        detail = get_job_detail(session, job_id)
+        assert detail is not None
+        pending_count = session.scalar(
+            select(func.count(Task.task_id)).where(Task.job_id == job_id, Task.status == "PENDING")
+        ) or 0
+        return {
+            "job_id": job_id,
+            "mode": mode,
+            "processed_task_count": processed,
+            "status": detail.status,
+            "pending_task_count": pending_count,
+        }
+
+
+def _latest_asset(session, job_id: str, kind: str) -> MediaAsset | None:
+    assets = session.scalars(
+        select(MediaAsset).where(MediaAsset.job_id == job_id, MediaAsset.kind == kind)
+    ).all()
+    if not assets:
+        return None
+    return sorted(assets, key=lambda item: item.created_at)[-1]
+
+
+def _load_diarization_review_payload(session, job_id: str) -> dict:
+    assets = session.scalars(
+        select(MediaAsset).where(MediaAsset.job_id == job_id, MediaAsset.kind == AssetKind.DIARIZATION_REVIEW.value)
+    ).all()
+    payload = load_latest_json_asset(storage, assets) if assets else None
+    return payload or default_diarization_review_payload()
+
+
+_SMOKE_TEST_HTML = """
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VoxDubbingCodex Smoke Test</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --bg: #f5f7fb;
+      --panel: #ffffff;
+      --line: #d7deea;
+      --ink: #172033;
+      --muted: #5a6781;
+      --accent: #2563eb;
+      --accent-2: #0f766e;
+      --warn: #b45309;
+      --danger: #b91c1c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    .page {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px;
+      display: grid;
+      gap: 16px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 340px minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .panel {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      padding: 16px;
+    }
+    h1, h2, h3 {
+      margin: 0 0 12px;
+      font-size: 16px;
+    }
+    h1 {
+      font-size: 20px;
+    }
+    p, label, small {
+      color: var(--muted);
+    }
+    .row, .stack {
+      display: grid;
+      gap: 10px;
+    }
+    .row-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    input, textarea, select, button {
+      font: inherit;
+    }
+    input, textarea, select {
+      width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px 12px;
+      background: #fff;
+      color: var(--ink);
+    }
+    textarea {
+      min-height: 96px;
+      resize: vertical;
+    }
+    button {
+      border: 1px solid var(--line);
+      background: #fff;
+      color: var(--ink);
+      border-radius: 6px;
+      padding: 9px 12px;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    button.secondary {
+      background: var(--accent-2);
+      border-color: var(--accent-2);
+      color: #fff;
+    }
+    .button-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .jobs {
+      display: grid;
+      gap: 8px;
+      max-height: 320px;
+      overflow: auto;
+    }
+    .job-card {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px;
+      background: #fbfcff;
+      cursor: pointer;
+    }
+    .job-card.active {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent) inset;
+    }
+    .pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: #eef2ff;
+      color: #3730a3;
+    }
+    .pill.done { background: #dcfce7; color: #166534; }
+    .pill.failed { background: #fee2e2; color: #991b1b; }
+    .pill.processing { background: #dbeafe; color: #1d4ed8; }
+    .pill.pending { background: #f3f4f6; color: #374151; }
+    .meta {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .metric {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 10px;
+      background: #fbfcff;
+    }
+    .metric strong {
+      display: block;
+      color: var(--ink);
+    }
+    .task-list, .segment-list {
+      display: grid;
+      gap: 6px;
+      max-height: 260px;
+      overflow: auto;
+    }
+    .task, .segment {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      padding: 8px 10px;
+      background: #fff;
+    }
+    .wave {
+      position: relative;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: #fcfdff;
+      height: 180px;
+      overflow: hidden;
+    }
+    .wave-bars {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      gap: 1px;
+      padding: 0 6px;
+    }
+    .wave-bar {
+      flex: 1 1 auto;
+      background: #cbd5e1;
+      border-radius: 999px;
+      opacity: 0.9;
+    }
+    .segment-overlay {
+      position: absolute;
+      bottom: 8px;
+      height: 34px;
+      border-radius: 4px;
+      opacity: 0.72;
+      border: 1px solid rgba(15, 23, 42, 0.15);
+      overflow: hidden;
+    }
+    .segment-overlay span {
+      position: absolute;
+      inset: 0;
+      padding: 4px 6px;
+      font-size: 11px;
+      color: #0f172a;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    pre {
+      margin: 0;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: #1f2937;
+    }
+    .muted {
+      color: var(--muted);
+    }
+    .notice {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <div class="panel">
+      <h1>VoxDubbingCodex Smoke Test Console</h1>
+      <p>A lightweight UI for creating jobs, running the worker, reviewing diarization, and checking end-to-end pipeline behavior.</p>
+    </div>
+
+    <div class="grid">
+      <div class="stack">
+        <div class="panel">
+          <h2>Create Job</h2>
+          <form id="job-form" class="stack">
+            <div class="row-2">
+              <div>
+                <label>Source language</label>
+                <input name="source_language" value="en" required>
+              </div>
+              <div>
+                <label>Target language</label>
+                <input name="target_language" value="zh" required>
+              </div>
+            </div>
+            <div>
+              <label>Profile</label>
+              <input name="profile" value="demo">
+            </div>
+            <div>
+              <label>Input URI (optional)</label>
+              <input name="input_uri" placeholder="file:///path/to/video.mp4">
+            </div>
+            <div>
+              <label>Upload file (optional)</label>
+              <input name="file" type="file" accept="video/*,audio/*">
+            </div>
+            <label><input type="checkbox" name="auto_start" checked> Auto start</label>
+            <div class="button-row">
+              <button class="primary" type="submit">Create Job</button>
+              <button type="button" id="refresh-jobs">Refresh Jobs</button>
+            </div>
+          </form>
+          <div id="create-status" class="notice"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Recent Jobs</h2>
+          <div id="jobs" class="jobs"></div>
+        </div>
+      </div>
+
+      <div class="stack">
+        <div class="panel">
+            <div class="button-row" style="justify-content: space-between; align-items: center;">
+              <h2 style="margin: 0;">Current Job</h2>
+              <div class="button-row">
+                <button id="refresh-job">Refresh</button>
+                <button class="secondary" id="run-review-gate">1. Run to Review Gate</button>
+                <button id="continue-job">4. Continue Pipeline</button>
+                <button id="load-preview">Reload Preview</button>
+              </div>
+            </div>
+          <div id="current-job" class="notice">No job selected yet.</div>
+          <div id="job-meta" class="meta"></div>
+          <div class="row-2">
+            <div>
+              <h3>Tasks</h3>
+              <div id="tasks" class="task-list"></div>
+            </div>
+            <div>
+              <h3>Segments</h3>
+              <div id="segments" class="segment-list"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h2>Diarization Review</h2>
+          <div id="preview-summary" class="notice">Preview not loaded yet.</div>
+          <div id="waveform" class="wave"></div>
+          <div class="row-2" style="margin-top: 12px;">
+            <div>
+              <label>Expected speaker count</label>
+              <input id="expected-speaker-count" type="number" min="1" step="1" placeholder="optional">
+            </div>
+            <div>
+              <label>User confirmed</label>
+              <select id="user-confirmed">
+                <option value="false">false</option>
+                <option value="true">true</option>
+              </select>
+            </div>
+          </div>
+          <div style="margin-top: 10px;">
+            <label>Speaker hints JSON</label>
+            <textarea id="speaker-hints">[]</textarea>
+            <div class="notice">Use one sample region per speaker. That anchor region is enough for review-driven refinement.</div>
+          </div>
+          <div style="margin-top: 10px;">
+            <label>Optional tags JSON</label>
+            <textarea id="optional-tags">{}</textarea>
+          </div>
+          <div style="margin-top: 10px;">
+            <label>Notes</label>
+            <textarea id="review-notes"></textarea>
+          </div>
+          <div class="button-row" style="margin-top: 10px;">
+            <button class="primary" id="save-review">Save Review Only</button>
+            <button class="secondary" id="apply-review">2. Apply Review + Refresh</button>
+            <button id="reload-review">Reload Review</button>
+          </div>
+          <div id="review-status" class="notice"></div>
+        </div>
+
+        <div class="panel">
+          <h2>Raw Preview Payload</h2>
+          <pre id="preview-json">{}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let currentJobId = null;
+    let currentPreview = null;
+
+    function escapeHtml(value) {
+      return String(value ?? "")
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;");
+    }
+
+    function statusClass(status) {
+      const key = String(status || "").toLowerCase();
+      if (key.includes("done")) return "done";
+      if (key.includes("fail")) return "failed";
+      if (key.includes("process")) return "processing";
+      return "pending";
+    }
+
+    async function api(path, options = {}) {
+      const response = await fetch(path, options);
+      if (!response.ok) {
+        const text = await response.text();
+        throw new Error(text || response.statusText);
+      }
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        return await response.json();
+      }
+      return await response.text();
+    }
+
+    async function refreshJobs() {
+      const data = await api("/jobs");
+      const jobsEl = document.getElementById("jobs");
+      jobsEl.innerHTML = "";
+      for (const job of data.jobs) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "job-card" + (job.job_id === currentJobId ? " active" : "");
+        card.innerHTML = `
+          <div style="display:flex; justify-content:space-between; gap:8px; align-items:center;">
+            <strong>${escapeHtml(job.job_id)}</strong>
+            <span class="pill ${statusClass(job.status)}">${escapeHtml(job.status)}</span>
+          </div>
+          <div class="muted" style="margin-top:6px;">${escapeHtml(job.source_language)} -> ${escapeHtml(job.target_language)}</div>
+          <div class="muted" style="margin-top:4px;">${escapeHtml(job.created_at)}</div>
+        `;
+        card.addEventListener("click", async () => {
+          currentJobId = job.job_id;
+          await refreshJobs();
+          await loadJob(job.job_id);
+          await loadReview();
+        });
+        jobsEl.appendChild(card);
+      }
+    }
+
+    async function loadJob(jobId = currentJobId) {
+      if (!jobId) return;
+      const job = await api(`/jobs/${jobId}`);
+      currentJobId = job.job_id;
+      document.getElementById("current-job").innerHTML = `
+        <strong>${escapeHtml(job.job_id)}</strong>
+        <span class="pill ${statusClass(job.status)}">${escapeHtml(job.status)}</span>
+      `;
+      document.getElementById("job-meta").innerHTML = `
+        <div class="metric"><small>Languages</small><strong>${escapeHtml(job.source_language)} -> ${escapeHtml(job.target_language)}</strong></div>
+        <div class="metric"><small>Assets</small><strong>${job.assets.length}</strong></div>
+        <div class="metric"><small>Speakers</small><strong>${job.speakers.length}</strong></div>
+        <div class="metric"><small>Segments</small><strong>${job.segments.length}</strong></div>
+      `;
+      document.getElementById("tasks").innerHTML = job.tasks.map(task => `
+        <div class="task">
+          <div style="display:flex; justify-content:space-between; gap:8px;">
+            <strong>${escapeHtml(task.stage)}</strong>
+            <span class="pill ${statusClass(task.status)}">${escapeHtml(task.status)}</span>
+          </div>
+          <div class="muted">segment=${escapeHtml(task.segment_id || "job")} attempts=${task.attempts}</div>
+          ${task.error_message ? `<div style="color:#991b1b; margin-top:4px;">${escapeHtml(task.error_message)}</div>` : ""}
+        </div>
+      `).join("");
+      document.getElementById("segments").innerHTML = job.segments.map(segment => `
+        <div class="segment">
+          <div style="display:flex; justify-content:space-between; gap:8px;">
+            <strong>${escapeHtml(segment.segment_id)}</strong>
+            <span class="pill ${statusClass(segment.status)}">${escapeHtml(segment.status)}</span>
+          </div>
+          <div class="muted">${segment.start_seconds.toFixed(2)}s - ${segment.end_seconds.toFixed(2)}s</div>
+          <div style="margin-top:4px;">${escapeHtml(segment.source_text || segment.source_text_raw || "")}</div>
+          ${segment.translated_text ? `<div class="muted" style="margin-top:4px;">${escapeHtml(segment.translated_text)}</div>` : ""}
+        </div>
+      `).join("");
+      await refreshJobs();
+    }
+
+    function renderWaveform(preview) {
+      const container = document.getElementById("waveform");
+      container.innerHTML = "";
+      if (!preview || !preview.waveform || !preview.waveform.points || !preview.waveform.points.length) {
+        container.innerHTML = '<div class="notice" style="padding:12px;">No waveform preview yet.</div>';
+        return;
+      }
+      const bars = document.createElement("div");
+      bars.className = "wave-bars";
+      for (const point of preview.waveform.points) {
+        const bar = document.createElement("div");
+        bar.className = "wave-bar";
+        bar.style.height = `${Math.max(4, point * 100)}%`;
+        bars.appendChild(bar);
+      }
+      container.appendChild(bars);
+
+      const duration = preview.duration_seconds || 1;
+      for (const segment of preview.segments || []) {
+        const overlay = document.createElement("div");
+        overlay.className = "segment-overlay";
+        overlay.style.left = `${(segment.start_seconds / duration) * 100}%`;
+        overlay.style.width = `${Math.max(((segment.end_seconds - segment.start_seconds) / duration) * 100, 1)}%`;
+        overlay.style.background = segment.color || "#94a3b8";
+        overlay.innerHTML = `<span>${escapeHtml(segment.speaker_label || "unknown")}</span>`;
+        container.appendChild(overlay);
+      }
+    }
+
+    async function loadPreview() {
+      if (!currentJobId) return;
+      currentPreview = await api(`/jobs/${currentJobId}/diarization/preview`);
+      document.getElementById("preview-summary").textContent =
+        `origin=${currentPreview.origin} | speakers=${currentPreview.summary.speaker_count} | segments=${currentPreview.summary.segment_count} | overlaps=${currentPreview.summary.overlap_segment_count}`;
+      document.getElementById("preview-json").textContent = JSON.stringify(currentPreview, null, 2);
+      renderWaveform(currentPreview);
+    }
+
+    async function loadReview() {
+      if (!currentJobId) return;
+      const review = await api(`/jobs/${currentJobId}/diarization/review`);
+      document.getElementById("expected-speaker-count").value = review.expected_speaker_count ?? "";
+      document.getElementById("user-confirmed").value = String(Boolean(review.user_confirmed));
+      document.getElementById("speaker-hints").value = JSON.stringify(review.speaker_hints || [], null, 2);
+      document.getElementById("optional-tags").value = JSON.stringify(review.optional_tags || {}, null, 2);
+      document.getElementById("review-notes").value = review.notes || "";
+    }
+
+    async function saveReview() {
+      if (!currentJobId) return;
+      const payload = {
+        expected_speaker_count: document.getElementById("expected-speaker-count").value ? Number(document.getElementById("expected-speaker-count").value) : null,
+        user_confirmed: document.getElementById("user-confirmed").value === "true",
+        speaker_hints: JSON.parse(document.getElementById("speaker-hints").value || "[]"),
+        boundary_hints: [],
+        optional_tags: JSON.parse(document.getElementById("optional-tags").value || "{}"),
+        notes: document.getElementById("review-notes").value || "",
+      };
+      await api(`/jobs/${currentJobId}/diarization/review`, {
+        method: "PUT",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+      });
+      document.getElementById("review-status").textContent = "Review saved.";
+      await loadPreview();
+    }
+
+    async function runRefine() {
+      if (!currentJobId) return;
+      const result = await api(`/jobs/${currentJobId}/diarization/refine`, {method: "POST"});
+      document.getElementById("review-status").textContent = `Refine task queued: ${result.task_id}`;
+      await loadJob();
+    }
+
+    async function runReviewGate() {
+      if (!currentJobId) return;
+      document.getElementById("review-status").textContent = "Running to diarization review gate...";
+      const result = await api(`/jobs/${currentJobId}/run?mode=review_gate`, {method: "POST"});
+      document.getElementById("review-status").textContent = `Review gate reached after ${result.processed_task_count} task(s).`;
+      await loadJob();
+      await loadPreview();
+      await loadReview();
+    }
+
+    async function continuePipeline() {
+      if (!currentJobId) return;
+      document.getElementById("review-status").textContent = "Continuing remaining pipeline tasks...";
+      const result = await api(`/jobs/${currentJobId}/run?mode=continue`, {method: "POST"});
+      document.getElementById("review-status").textContent = `Pipeline continued with ${result.processed_task_count} task(s).`;
+      await loadJob();
+      try { await loadPreview(); } catch {}
+    }
+
+    async function applyReviewAndRefresh() {
+      if (!currentJobId) return;
+      await saveReview();
+      await runRefine();
+      document.getElementById("review-status").textContent = "Applying review hints...";
+      const result = await api(`/jobs/${currentJobId}/run?mode=refine_only`, {method: "POST"});
+      document.getElementById("review-status").textContent = `Review applied with ${result.processed_task_count} refine task(s).`;
+      await loadJob();
+      await loadPreview();
+      await loadReview();
+    }
+
+    document.getElementById("job-form").addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const form = new FormData(event.currentTarget);
+      if (!form.get("input_uri")) form.delete("input_uri");
+      if (!form.get("file") || !form.get("file").name) form.delete("file");
+      form.set("auto_start", form.get("auto_start") ? "true" : "false");
+      const job = await api("/jobs", {method: "POST", body: form});
+      currentJobId = job.job_id;
+      document.getElementById("create-status").textContent = `Created job ${job.job_id}`;
+      await refreshJobs();
+      await loadJob(job.job_id);
+      await loadReview();
+    });
+
+    document.getElementById("refresh-jobs").addEventListener("click", refreshJobs);
+    document.getElementById("refresh-job").addEventListener("click", () => loadJob());
+    document.getElementById("run-review-gate").addEventListener("click", runReviewGate);
+    document.getElementById("continue-job").addEventListener("click", continuePipeline);
+    document.getElementById("load-preview").addEventListener("click", loadPreview);
+    document.getElementById("save-review").addEventListener("click", saveReview);
+    document.getElementById("apply-review").addEventListener("click", applyReviewAndRefresh);
+    document.getElementById("reload-review").addEventListener("click", loadReview);
+
+    refreshJobs().catch((error) => {
+      document.getElementById("create-status").textContent = String(error);
+    });
+  </script>
+</body>
+</html>
+"""
