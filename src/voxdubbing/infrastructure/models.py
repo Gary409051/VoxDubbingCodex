@@ -2,10 +2,18 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
-from voxdubbing.domain.enums import AssetKind, PipelineStage, ProcessingStatus
+from voxdubbing.domain.enums import (
+    AssetKind,
+    JobMode,
+    PaymentStatus,
+    PipelineStage,
+    PreviewStatus,
+    ProcessingStatus,
+    UnlockStatus,
+)
 
 
 def now_utc() -> datetime:
@@ -32,6 +40,58 @@ class Job(Base):
     speakers: Mapped[list["Speaker"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     segments: Mapped[list["Segment"]] = relationship(back_populates="job", cascade="all, delete-orphan")
     pipeline_runs: Mapped[list["PipelineRun"]] = relationship(back_populates="job", cascade="all, delete-orphan")
+    payment_attempts: Mapped[list["PaymentAttempt"]] = relationship(back_populates="job", cascade="all, delete-orphan")
+    presentation_state: Mapped["JobPresentationState | None"] = relationship(
+        back_populates="job", cascade="all, delete-orphan", uselist=False
+    )
+
+
+class AccountProfile(Base):
+    __tablename__ = "account_profiles"
+
+    account_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    display_name: Mapped[str] = mapped_column(String(128), default="")
+    preferred_ui_locale: Mapped[str] = mapped_column(String(16), default="en")
+    default_target_language: Mapped[str] = mapped_column(String(16), default="zh")
+    default_mode: Mapped[str] = mapped_column(String(16), default=JobMode.INSTANT.value)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+
+class AccountSavedVoice(Base):
+    __tablename__ = "account_saved_voices"
+
+    saved_voice_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String(64), index=True)
+    label: Mapped[str] = mapped_column(String(128), default="")
+    voice_id: Mapped[str] = mapped_column(String(128))
+    voice_origin: Mapped[str] = mapped_column(String(64), default="catalog")
+    source_job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.job_id"), nullable=True)
+    source_speaker_id: Mapped[str | None] = mapped_column(ForeignKey("speakers.speaker_id"), nullable=True)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+
+class JobPresentationState(Base):
+    __tablename__ = "job_presentation_states"
+
+    job_id: Mapped[str] = mapped_column(ForeignKey("jobs.job_id"), primary_key=True)
+    mode: Mapped[str] = mapped_column(String(16), default=JobMode.INSTANT.value)
+    ui_locale: Mapped[str] = mapped_column(String(16), default="en")
+    is_anonymous: Mapped[bool] = mapped_column(Boolean, default=True)
+    account_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    access_token: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    preview_status: Mapped[str] = mapped_column(String(16), default=PreviewStatus.PENDING.value)
+    payment_status: Mapped[str] = mapped_column(String(16), default=PaymentStatus.PENDING.value)
+    unlock_status: Mapped[str] = mapped_column(String(16), default=UnlockStatus.LOCKED.value)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+    job: Mapped[Job] = relationship(back_populates="presentation_state")
 
 
 class JobConfig(Base):
@@ -43,6 +103,57 @@ class JobConfig(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
 
     job: Mapped[Job] = relationship(back_populates="configs")
+
+
+class PaymentAttempt(Base):
+    __tablename__ = "payment_attempts"
+
+    payment_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.job_id"), nullable=True)
+    provider: Mapped[str] = mapped_column(String(32), default="stripe_checkout")
+    provider_reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default=PaymentStatus.PENDING.value)
+    amount_due: Mapped[float] = mapped_column(Float, default=0.0)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    settled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+    job: Mapped[Job | None] = relationship(back_populates="payment_attempts")
+
+
+class CreditWallet(Base):
+    __tablename__ = "credit_wallets"
+
+    wallet_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    account_key: Mapped[str] = mapped_column(String(64), unique=True)
+    currency: Mapped[str] = mapped_column(String(8), default="USD")
+    balance: Mapped[float] = mapped_column(Float, default=0.0)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc, onupdate=now_utc)
+
+    ledger_entries: Mapped[list["CreditLedgerEntry"]] = relationship(
+        back_populates="wallet",
+        cascade="all, delete-orphan",
+    )
+
+
+class CreditLedgerEntry(Base):
+    __tablename__ = "credit_ledger_entries"
+
+    entry_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    wallet_id: Mapped[str] = mapped_column(ForeignKey("credit_wallets.wallet_id"))
+    job_id: Mapped[str | None] = mapped_column(ForeignKey("jobs.job_id"), nullable=True)
+    payment_id: Mapped[str | None] = mapped_column(ForeignKey("payment_attempts.payment_id"), nullable=True)
+    entry_type: Mapped[str] = mapped_column(String(32))
+    amount: Mapped[float] = mapped_column(Float)
+    balance_after: Mapped[float] = mapped_column(Float)
+    metadata_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now_utc)
+
+    wallet: Mapped[CreditWallet] = relationship(back_populates="ledger_entries")
 
 
 class MediaAsset(Base):

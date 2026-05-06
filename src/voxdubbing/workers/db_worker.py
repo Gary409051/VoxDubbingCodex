@@ -968,6 +968,15 @@ class DemoPipelineWorker:
                 model_name=correction.model_name,
             )
         )
+        if task.payload_json.get("workbench_preview"):
+            ensure_task(
+                session,
+                run,
+                PipelineStage.TRANSLATE,
+                segment_id=segment.segment_id,
+                payload={"workbench_preview": True},
+            )
+            return
         self._maybe_enqueue_translation_after_correction_phase(
             session,
             run,
@@ -1015,6 +1024,15 @@ class DemoPipelineWorker:
                 model_name=translation_result.model_name,
             )
         )
+        if task.payload_json.get("workbench_preview"):
+            ensure_task(
+                session,
+                run,
+                PipelineStage.TTS,
+                segment_id=segment.segment_id,
+                payload={"workbench_preview": True},
+            )
+            return
         translated_count = session.scalar(
             select(func.count(SegmentTranslation.segment_id)).join(Segment).where(Segment.job_id == task.job_id)
         )
@@ -1174,6 +1192,7 @@ class DemoPipelineWorker:
                 speaker.metadata_json = {
                     **speaker.metadata_json,
                     "voice_profile": assignment.speaker_profile,
+                    "recommended_voice_profile": assignment.speaker_profile,
                     "voice_assignment": assignment.assignment_notes,
                 }
 
@@ -1205,6 +1224,14 @@ class DemoPipelineWorker:
                 **speaker.metadata_json,
                 "voice_profile": {
                     **existing_profile,
+                    "voice_id": onboarding.voice_id,
+                    "voice_origin": onboarding.provider,
+                    "onboarding_status": onboarding.status,
+                    "reference_audio_uri": (reference_artifact.uri if reference_artifact else None),
+                    **onboarding.metadata,
+                },
+                "recommended_voice_profile": {
+                    **dict(speaker.metadata_json.get("recommended_voice_profile") or {}),
                     "voice_id": onboarding.voice_id,
                     "voice_origin": onboarding.provider,
                     "onboarding_status": onboarding.status,
@@ -1396,10 +1423,11 @@ class DemoPipelineWorker:
                 enrich_canonical_job_understanding(build_canonical_job_understanding(canonical_job)),
                 segment_id=segment.segment_id,
             )
+        expression_features = self._resolve_segment_expression_features(segment)
         tts_result = self.tts_provider.synthesize(
             text=translated_text,
             target_language=job.target_language,
-            expression_features=segment.expression_result.features_json if segment.expression_result else None,
+            expression_features=expression_features,
             speaker_profile=(segment.speaker.metadata_json.get("voice_profile") if segment.speaker else None),
             segment_duration_seconds=duration_seconds,
             context_package=tts_context,
@@ -1437,7 +1465,13 @@ class DemoPipelineWorker:
                 duration_seconds=duration_seconds,
             )
         )
-        ensure_task(session, run, PipelineStage.ALIGN, segment_id=segment.segment_id)
+        ensure_task(
+            session,
+            run,
+            PipelineStage.ALIGN,
+            segment_id=segment.segment_id,
+            payload={"workbench_preview": True} if task.payload_json.get("workbench_preview") else None,
+        )
 
     def _handle_dialogue_tts(self, session: Session, task: Task) -> None:
         run = session.get(PipelineRun, task.run_id)
@@ -1533,6 +1567,9 @@ class DemoPipelineWorker:
             )
         )
         segment.status = ProcessingStatus.DONE.value
+
+        if task.payload_json.get("workbench_preview"):
+            return
 
         aligned_count = session.scalar(
             select(func.count(SegmentAlignment.segment_id)).join(Segment).where(Segment.job_id == task.job_id)
@@ -1635,7 +1672,9 @@ class DemoPipelineWorker:
             select(MediaAsset).where(MediaAsset.job_id == task.job_id, MediaAsset.kind == AssetKind.BACKGROUND_AUDIO.value)
         )
         segments = session.scalars(select(Segment).where(Segment.job_id == task.job_id).order_by(Segment.start_seconds.asc())).all()
+        job = session.get(Job, task.job_id)
         assert run is not None
+        assert job is not None
         assert input_asset is not None
         assert source_audio is not None
         if self.settings.mix_background_extraction_enabled and background_audio is None:
@@ -1655,7 +1694,10 @@ class DemoPipelineWorker:
             session.add(background_audio)
             session.flush()
         tts_segments: list[tuple[str, float, float]] = []
-        if self.settings.tts_synthesis_mode == "dialogue":
+        force_segment_mix = bool(
+            (job.presentation_state.metadata_json if job.presentation_state else {}).get("force_segment_mix")
+        )
+        if self.settings.tts_synthesis_mode == "dialogue" and not force_segment_mix:
             preferred_dialogue_kind = AssetKind.DIALOGUE_ALIGNED_AUDIO.value
             dialogue_assets = session.scalars(
                 select(MediaAsset)
@@ -2548,6 +2590,18 @@ class DemoPipelineWorker:
             if aligned_audio_uri:
                 return str(aligned_audio_uri)
         return self._tts_uri_for_segment(session, job_id, segment)
+
+    def _resolve_segment_expression_features(self, segment: Segment) -> dict[str, Any] | None:
+        features = dict(segment.expression_result.features_json or {}) if segment.expression_result else {}
+        workbench_draft = dict((segment.metadata_json or {}).get("workbench", {}).get("draft") or {})
+        emotion_hint = str(workbench_draft.get("tts_emotion_hint") or "").strip()
+        tone_hint = str(workbench_draft.get("tts_tone_hint") or "").strip()
+        if emotion_hint:
+            features["fish_emotion_hint"] = emotion_hint
+            features["emotion_hint"] = emotion_hint
+        if tone_hint:
+            features["tone_hint"] = tone_hint
+        return features or None
 
     def _build_speaker_voice_profile(self, *, speaker_cache_index: int) -> dict[str, str | float | int]:
         catalog = self.settings.tts_voice_catalog or (self.settings.tts_voice_id,)

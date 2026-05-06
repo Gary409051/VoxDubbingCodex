@@ -5,3 +5,6 @@
 data/
 __pycache__/
 *.pyc
+samples/
+frontend/node_modules/
+frontend/dist/

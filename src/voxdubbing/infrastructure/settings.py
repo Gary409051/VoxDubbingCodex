@@ -119,6 +119,16 @@ class Settings:
     minimaxi_api_key: str | None
     minimaxi_api_base_url: str
     minimaxi_model: str
+    billing_currency: str
+    billing_dubbing_rate_per_minute: float
+    billing_clone_rate_per_speaker: float
+    billing_credit_packs: tuple[str, ...]
+    payment_provider: str
+    app_base_url: str
+    stripe_api_key: str | None
+    stripe_api_base_url: str
+    stripe_webhook_secret: str | None
+    stripe_webhook_tolerance_seconds: int
 
 
 def load_settings() -> Settings:
@@ -260,6 +270,21 @@ def load_settings() -> Settings:
     minimaxi_api_key = os.getenv("VOXDUBBING_MINIMAXI_API_KEY") or os.getenv("MINIMAXI_API_KEY")
     minimaxi_api_base_url = os.getenv("VOXDUBBING_MINIMAXI_API_BASE_URL", "https://api.minimaxi.com/v1")
     minimaxi_model = os.getenv("VOXDUBBING_MINIMAXI_MODEL", "MiniMax-M2.7")
+    billing_currency = os.getenv("VOXDUBBING_BILLING_CURRENCY", "USD").upper()
+    billing_dubbing_rate_per_minute = float(os.getenv("VOXDUBBING_BILLING_DUBBING_RATE_PER_MINUTE", "1.79"))
+    billing_clone_rate_per_speaker = float(os.getenv("VOXDUBBING_BILLING_CLONE_RATE_PER_SPEAKER", "3.99"))
+    billing_credit_packs = _parse_semicolon_env(
+        os.getenv(
+            "VOXDUBBING_BILLING_CREDIT_PACKS",
+            "starter|16.5|15|Starter pack;creator|56|49|Creator pack;studio|118|99|Studio pack",
+        )
+    )
+    payment_provider = os.getenv("VOXDUBBING_PAYMENT_PROVIDER", "mock_stripe")
+    app_base_url = os.getenv("VOXDUBBING_APP_BASE_URL", "http://127.0.0.1:5173")
+    stripe_api_key = os.getenv("VOXDUBBING_STRIPE_API_KEY") or os.getenv("STRIPE_API_KEY")
+    stripe_api_base_url = os.getenv("VOXDUBBING_STRIPE_API_BASE_URL", "https://api.stripe.com")
+    stripe_webhook_secret = os.getenv("VOXDUBBING_STRIPE_WEBHOOK_SECRET") or os.getenv("STRIPE_WEBHOOK_SECRET")
+    stripe_webhook_tolerance_seconds = int(os.getenv("VOXDUBBING_STRIPE_WEBHOOK_TOLERANCE_SECONDS", "300"))
     return Settings(
         database_url=database_url,
         storage_root=storage_root,
@@ -359,6 +384,16 @@ def load_settings() -> Settings:
         minimaxi_api_key=minimaxi_api_key,
         minimaxi_api_base_url=minimaxi_api_base_url,
         minimaxi_model=minimaxi_model,
+        billing_currency=billing_currency,
+        billing_dubbing_rate_per_minute=billing_dubbing_rate_per_minute,
+        billing_clone_rate_per_speaker=billing_clone_rate_per_speaker,
+        billing_credit_packs=billing_credit_packs,
+        payment_provider=payment_provider,
+        app_base_url=app_base_url,
+        stripe_api_key=stripe_api_key,
+        stripe_api_base_url=stripe_api_base_url,
+        stripe_webhook_secret=stripe_webhook_secret,
+        stripe_webhook_tolerance_seconds=stripe_webhook_tolerance_seconds,
     )
 
 
@@ -398,6 +433,10 @@ def _apply_dotenv_file(path: Path) -> None:
 
 def _parse_csv_env(value: str) -> tuple[str, ...]:
     return tuple(item.strip() for item in value.split(",") if item.strip())
+
+
+def _parse_semicolon_env(value: str) -> tuple[str, ...]:
+    return tuple(item.strip() for item in value.split(";") if item.strip())
 
 
 def _parse_bool_env(value: str | None, default: bool) -> bool:

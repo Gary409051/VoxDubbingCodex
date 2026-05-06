@@ -2,32 +2,94 @@ from __future__ import annotations
 
 import tempfile
 from pathlib import Path
+from mimetypes import guess_type
 from uuid import uuid4
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from voxdubbing.application.pipeline import create_pipeline_run, ensure_task
-from voxdubbing.application.jobs import create_job, get_job_detail
+from voxdubbing.application.jobs import (
+    _build_preview_state,
+    apply_recommended_voice_to_workspace_speaker,
+    apply_source_speaker_voice_to_workspace_speaker,
+    apply_uploaded_voice_sample_to_workspace_speaker,
+    apply_saved_voice_to_workspace_speaker,
+    apply_workspace_payment_event,
+    apply_workspace_segment_to_final_mix,
+    complete_workspace_job_checkout,
+    complete_credit_pack_checkout,
+    create_job,
+    create_saved_voice_from_upload,
+    delete_account_saved_voice,
+    get_account_workspace_view,
+    get_current_credit_pack_checkout,
+    get_credit_wallet_view,
+    get_job_detail,
+    get_workspace_segment_workbench,
+    get_workspace_job_settings,
+    get_workspace_job_view,
+    list_credit_packs,
+    merge_workspace_segment,
+    regenerate_workspace_segment,
+    save_workspace_speaker_voice,
+    split_workspace_segment,
+    start_credit_pack_checkout,
+    start_workspace_job_checkout,
+    top_up_credit_wallet,
+    update_account_saved_voice,
+    update_account_profile,
+    update_workspace_segment_review_status,
+    update_workspace_segment_workbench_draft,
+    update_workspace_job_settings,
+)
 from voxdubbing.domain.contracts import (
+    ApplySpeakerVoiceResponse,
+    ApplySavedVoiceRequest,
+    ApplySavedVoiceResponse,
+    AccountProfileUpdate,
+    AccountProfileView,
+    AccountWorkspaceView,
+    CreditPackCheckoutView,
+    CreditPackView,
+    CreditWalletTopUpRequest,
+    CreditWalletView,
     DiarizationPreview,
     DiarizationRefineResponse,
     DiarizationReviewUpdate,
     JobCreateRequest,
     JobDetail,
+    SegmentEditResponse,
+    SegmentMergeRequest,
+    SegmentSplitRequest,
+    SegmentWorkbenchApplyResponse,
+    SegmentWorkbenchDraft,
+    SegmentWorkbenchRegenerateRequest,
+    SegmentWorkbenchRegenerateResponse,
+    SegmentReviewStatusUpdate,
+    SegmentWorkbenchView,
+    SaveSpeakerVoiceRequest,
+    SavedVoiceView,
+    UpdateSavedVoiceRequest,
+    WorkspaceCheckoutView,
+    WorkspaceJobSettings,
+    WorkspaceJobView,
 )
-from voxdubbing.domain.enums import AssetKind, PipelineStage
+from voxdubbing.domain.enums import AssetKind, JobMode, PipelineStage
 from voxdubbing.infrastructure.database import init_database
 from voxdubbing.infrastructure.diarization_review import (
     build_diarization_preview_payload,
     default_diarization_review_payload,
     load_latest_json_asset,
 )
-from voxdubbing.infrastructure.models import Job, MediaAsset, Segment, Speaker, Task
+from voxdubbing.infrastructure.models import AccountSavedVoice, Job, MediaAsset, Segment, Speaker, Task
+from voxdubbing.infrastructure.payments import build_payment_provider
 from voxdubbing.infrastructure.settings import load_settings
 from voxdubbing.infrastructure.storage import LocalObjectStorage
+from voxdubbing.infrastructure.voice_onboarding import build_voice_onboarder
 from voxdubbing.workers.db_worker import DemoPipelineWorker
 
 
@@ -35,6 +97,14 @@ settings = load_settings()
 SessionLocal = init_database(settings)
 storage = LocalObjectStorage(settings.storage_root)
 app = FastAPI(title="VoxDubbingCodex")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
+    allow_origin_regex=r"https?://(127\.0\.0\.1|localhost)(:\d+)?",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -53,6 +123,10 @@ async def create_job_endpoint(
     target_language: str = Form(...),
     profile: str = Form("demo"),
     auto_start: bool = Form(True),
+    mode: JobMode = Form(JobMode.INSTANT),
+    ui_locale: str = Form("en"),
+    is_anonymous: bool = Form(True),
+    account_key: str | None = Form(None),
     input_uri: str | None = Form(None),
     file: UploadFile | None = File(None),
 ) -> JobDetail:
@@ -61,6 +135,10 @@ async def create_job_endpoint(
         target_language=target_language,
         profile=profile,
         auto_start=auto_start,
+        mode=mode,
+        ui_locale=ui_locale,
+        is_anonymous=is_anonymous,
+        account_key=account_key,
         input_uri=input_uri,
     )
     upload_path: Path | None = None
@@ -97,6 +175,627 @@ def get_job_endpoint(job_id: str) -> JobDetail:
         if detail is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return detail
+
+
+@app.post("/workspace/jobs", response_model=WorkspaceJobView)
+async def create_workspace_job_endpoint(
+    source_language: str = Form(...),
+    target_language: str = Form(...),
+    profile: str = Form("demo"),
+    auto_start: bool = Form(True),
+    mode: JobMode = Form(JobMode.INSTANT),
+    ui_locale: str = Form("en"),
+    is_anonymous: bool = Form(True),
+    account_key: str | None = Form(None),
+    input_uri: str | None = Form(None),
+    file: UploadFile | None = File(None),
+) -> WorkspaceJobView:
+    request = JobCreateRequest(
+        source_language=source_language,
+        target_language=target_language,
+        profile=profile,
+        auto_start=auto_start,
+        mode=mode,
+        ui_locale=ui_locale,
+        is_anonymous=is_anonymous,
+        account_key=account_key,
+        input_uri=input_uri,
+    )
+    upload_path: Path | None = None
+    upload_name: str | None = None
+
+    if file is not None:
+        suffix = Path(file.filename or "upload.bin").suffix
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+            handle.write(await file.read())
+            upload_path = Path(handle.name)
+        upload_name = file.filename or "upload.bin"
+
+    try:
+        with SessionLocal() as session:
+            job = create_job(
+                session,
+                storage,
+                request,
+                upload_path=upload_path,
+                upload_filename=upload_name,
+            )
+            workspace = get_workspace_job_view(
+                session,
+                job.job_id,
+                access_token=job.presentation_state.access_token if job.presentation_state else None,
+                settings=settings,
+            )
+            assert workspace is not None
+            return _publicize_workspace_job_view(workspace)
+    finally:
+        if upload_path and upload_path.exists():
+            upload_path.unlink()
+
+
+@app.get("/workspace/jobs/{job_id}", response_model=WorkspaceJobView)
+def get_workspace_job_endpoint(job_id: str, access_token: str | None = None) -> WorkspaceJobView:
+    with SessionLocal() as session:
+        detail = get_workspace_job_view(session, job_id, access_token=access_token, settings=settings)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return _publicize_workspace_job_view(detail)
+
+
+@app.get("/workspace/jobs/{job_id}/detail", response_model=JobDetail)
+def get_workspace_job_detail_endpoint(job_id: str, access_token: str | None = None) -> JobDetail:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        detail = get_job_detail(session, job_id)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return detail
+
+
+@app.get("/workspace/jobs/{job_id}/assets/{asset_id}")
+def get_workspace_asset_endpoint(job_id: str, asset_id: str, access_token: str | None = None) -> FileResponse:
+    with SessionLocal() as session:
+        job = _require_workspace_job_access(session, job_id, access_token)
+        asset = session.get(MediaAsset, asset_id)
+        if asset is None or asset.job_id != job_id:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        if not _workspace_asset_allowed(job, asset):
+            raise HTTPException(status_code=403, detail="Asset is locked until payment.")
+        asset_path = storage.uri_to_path(asset.uri)
+        if not asset_path.exists():
+            raise HTTPException(status_code=404, detail="Asset file not found")
+        media_type = guess_type(asset_path.name)[0] or "application/octet-stream"
+        return FileResponse(asset_path, media_type=media_type, filename=asset_path.name)
+
+
+@app.get("/workspace/jobs/{job_id}/diarization/preview", response_model=DiarizationPreview)
+def get_workspace_diarization_preview_endpoint(job_id: str, access_token: str | None = None) -> DiarizationPreview:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        job = session.get(Job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        source_audio = _latest_asset(session, job_id, AssetKind.SOURCE_AUDIO.value)
+        speakers = session.scalars(
+            select(Speaker).where(Speaker.job_id == job_id).order_by(Speaker.label.asc())
+        ).all()
+        segments = session.scalars(
+            select(Segment).where(Segment.job_id == job_id).order_by(Segment.start_seconds.asc())
+        ).all()
+        review_payload = _load_diarization_review_payload(session, job_id)
+        source_duration_seconds = 0.0
+        source_audio_path: Path | None = None
+        source_audio_uri: str | None = None
+        if source_audio is not None:
+            source_audio_uri = source_audio.uri
+            source_duration_seconds = float(source_audio.metadata_json.get("duration_seconds") or 0.0)
+            source_audio_path = storage.uri_to_path(source_audio.uri)
+        preview = build_diarization_preview_payload(
+            job_id=job_id,
+            source_audio_uri=source_audio_uri,
+            source_audio_path=source_audio_path,
+            source_duration_seconds=source_duration_seconds,
+            speakers=speakers,
+            segments=segments,
+            origin="current",
+            review_payload=review_payload,
+        )
+        return DiarizationPreview.model_validate(preview)
+
+
+@app.get("/workspace/jobs/{job_id}/diarization/review", response_model=DiarizationReviewUpdate)
+def get_workspace_diarization_review_endpoint(job_id: str, access_token: str | None = None) -> DiarizationReviewUpdate:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        if session.get(Job, job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return DiarizationReviewUpdate.model_validate(_load_diarization_review_payload(session, job_id))
+
+
+@app.put("/workspace/jobs/{job_id}/diarization/review", response_model=DiarizationReviewUpdate)
+def update_workspace_diarization_review_endpoint(
+    job_id: str,
+    review: DiarizationReviewUpdate = Body(...),
+    access_token: str | None = None,
+) -> DiarizationReviewUpdate:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        if session.get(Job, job_id) is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        payload = review.model_dump()
+        uri = storage.write_text_artifact(
+            job_id,
+            "artifacts/diarization/review.json",
+            review.model_dump_json(indent=2),
+        )
+        session.add(
+            MediaAsset(
+                asset_id=str(uuid4()),
+                job_id=job_id,
+                kind=AssetKind.DIARIZATION_REVIEW.value,
+                uri=uri,
+                metadata_json={
+                    "expected_speaker_count": payload.get("expected_speaker_count"),
+                    "speaker_hint_count": len(payload.get("speaker_hints") or []),
+                    "boundary_hint_count": len(payload.get("boundary_hints") or []),
+                    "user_confirmed": bool(payload.get("user_confirmed")),
+                },
+            )
+        )
+        session.commit()
+        return review
+
+
+@app.get("/workspace/jobs/{job_id}/settings", response_model=WorkspaceJobSettings)
+def get_workspace_job_settings_endpoint(job_id: str, access_token: str | None = None) -> WorkspaceJobSettings:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        settings_view = get_workspace_job_settings(session, job_id)
+        if settings_view is None:
+            raise HTTPException(status_code=404, detail="Job settings not found")
+        return settings_view
+
+
+@app.put("/workspace/jobs/{job_id}/settings", response_model=WorkspaceJobSettings)
+def update_workspace_job_settings_endpoint(
+    job_id: str,
+    settings_update: WorkspaceJobSettings = Body(...),
+    access_token: str | None = None,
+) -> WorkspaceJobSettings:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        return update_workspace_job_settings(session, job_id, settings_update)
+
+
+@app.post("/workspace/jobs/{job_id}/speakers/{speaker_id}/saved-voice", response_model=SavedVoiceView)
+def save_workspace_speaker_voice_endpoint(
+    job_id: str,
+    speaker_id: str,
+    request: SaveSpeakerVoiceRequest = Body(...),
+    access_token: str | None = None,
+) -> SavedVoiceView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            return save_workspace_speaker_voice(session, job_id, speaker_id, request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/workspace/jobs/{job_id}/speakers/{speaker_id}/apply-saved-voice", response_model=ApplySavedVoiceResponse)
+def apply_saved_voice_to_workspace_speaker_endpoint(
+    job_id: str,
+    speaker_id: str,
+    request: ApplySavedVoiceRequest = Body(...),
+    access_token: str | None = None,
+) -> ApplySavedVoiceResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            return apply_saved_voice_to_workspace_speaker(session, job_id, speaker_id, request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/workspace/jobs/{job_id}/speakers/{speaker_id}/use-source-voice", response_model=ApplySpeakerVoiceResponse)
+def apply_source_speaker_voice_to_workspace_speaker_endpoint(
+    job_id: str,
+    speaker_id: str,
+    access_token: str | None = None,
+) -> ApplySpeakerVoiceResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            return apply_source_speaker_voice_to_workspace_speaker(
+                session,
+                storage,
+                settings,
+                build_voice_onboarder(settings),
+                job_id,
+                speaker_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/workspace/jobs/{job_id}/speakers/{speaker_id}/upload-voice-sample", response_model=ApplySpeakerVoiceResponse)
+async def apply_uploaded_voice_sample_to_workspace_speaker_endpoint(
+    job_id: str,
+    speaker_id: str,
+    label: str = Form(""),
+    preview_text: str = Form(""),
+    file: UploadFile = File(...),
+    access_token: str | None = None,
+) -> ApplySpeakerVoiceResponse:
+    suffix = Path(file.filename or "upload.bin").suffix
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+        handle.write(await file.read())
+        upload_path = Path(handle.name)
+    try:
+        with SessionLocal() as session:
+            _require_workspace_job_access(session, job_id, access_token)
+            try:
+                return apply_uploaded_voice_sample_to_workspace_speaker(
+                    session,
+                    storage,
+                    settings,
+                    build_voice_onboarder(settings),
+                    job_id,
+                    speaker_id,
+                    source_path=upload_path,
+                    filename=file.filename or "upload.bin",
+                    label=label,
+                    preview_text=preview_text,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        if upload_path.exists():
+            upload_path.unlink()
+
+
+@app.post("/workspace/jobs/{job_id}/speakers/{speaker_id}/reset-recommended-voice", response_model=ApplySpeakerVoiceResponse)
+def apply_recommended_voice_to_workspace_speaker_endpoint(
+    job_id: str,
+    speaker_id: str,
+    access_token: str | None = None,
+) -> ApplySpeakerVoiceResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            return apply_recommended_voice_to_workspace_speaker(session, job_id, speaker_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/workspace/jobs/{job_id}/checkout", response_model=WorkspaceCheckoutView)
+def start_workspace_checkout_endpoint(job_id: str, access_token: str | None = None) -> WorkspaceCheckoutView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        result = start_workspace_job_checkout(
+            session,
+            job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return result
+
+
+@app.post("/workspace/jobs/{job_id}/checkout/complete", response_model=WorkspaceCheckoutView)
+def complete_workspace_checkout_endpoint(job_id: str, access_token: str | None = None) -> WorkspaceCheckoutView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            result = complete_workspace_job_checkout(session, job_id, settings=settings)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return result
+
+
+@app.post("/payments/webhooks/mock-stripe", response_model=WorkspaceCheckoutView)
+def mock_stripe_webhook_endpoint(payload: dict = Body(...)) -> WorkspaceCheckoutView:
+    provider = build_payment_provider(settings, provider_name="mock_stripe")
+    event = provider.parse_webhook_event(payload)
+    if event is None:
+        raise HTTPException(status_code=400, detail="Invalid webhook payload.")
+    with SessionLocal() as session:
+        result = apply_workspace_payment_event(session, event=event)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Payment attempt not found")
+        return result
+
+
+@app.post("/payments/webhooks/stripe")
+async def stripe_webhook_endpoint(request: Request) -> dict[str, str | bool]:
+    provider = build_payment_provider(settings, provider_name="stripe")
+    raw_body = await request.body()
+    try:
+        event = provider.parse_webhook_request(raw_body=raw_body, headers=dict(request.headers))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if event is None:
+        raise HTTPException(status_code=400, detail="Invalid Stripe webhook payload.")
+    with SessionLocal() as session:
+        result = apply_workspace_payment_event(session, event=event)
+        return {
+            "received": True,
+            "outcome": result.checkout_state if result is not None else "not_found",
+        }
+
+
+@app.get("/workspace/wallets/{account_key}", response_model=CreditWalletView)
+def get_workspace_wallet_endpoint(account_key: str, currency: str = "USD") -> CreditWalletView:
+    with SessionLocal() as session:
+        return get_credit_wallet_view(session, account_key, currency=currency.upper())
+
+
+@app.get("/workspace/accounts/{account_key}", response_model=AccountWorkspaceView)
+def get_workspace_account_endpoint(account_key: str) -> AccountWorkspaceView:
+    with SessionLocal() as session:
+        return get_account_workspace_view(session, account_key)
+
+
+@app.put("/workspace/accounts/{account_key}", response_model=AccountProfileView)
+def update_workspace_account_endpoint(
+    account_key: str,
+    profile_update: AccountProfileUpdate = Body(...),
+) -> AccountProfileView:
+    with SessionLocal() as session:
+        return update_account_profile(session, account_key, profile_update)
+
+
+@app.get("/workspace/accounts/{account_key}/saved-voices", response_model=list[SavedVoiceView])
+def list_saved_voices_endpoint(account_key: str) -> list[SavedVoiceView]:
+    with SessionLocal() as session:
+        return get_account_workspace_view(session, account_key).saved_voices
+
+
+@app.delete("/workspace/accounts/{account_key}/saved-voices/{saved_voice_id}")
+def delete_saved_voice_endpoint(account_key: str, saved_voice_id: str) -> dict[str, bool]:
+    with SessionLocal() as session:
+        deleted = delete_account_saved_voice(session, account_key, saved_voice_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Saved voice not found")
+        return {"deleted": True}
+
+
+@app.put("/workspace/accounts/{account_key}/saved-voices/{saved_voice_id}", response_model=SavedVoiceView)
+def update_saved_voice_endpoint(
+    account_key: str,
+    saved_voice_id: str,
+    request: UpdateSavedVoiceRequest = Body(...),
+) -> SavedVoiceView:
+    with SessionLocal() as session:
+        updated = update_account_saved_voice(session, account_key, saved_voice_id, request)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Saved voice not found")
+        return updated
+
+
+@app.get("/workspace/accounts/{account_key}/saved-voices/{saved_voice_id}/reference")
+def get_saved_voice_reference_endpoint(account_key: str, saved_voice_id: str) -> FileResponse:
+    with SessionLocal() as session:
+        saved_voice = session.scalar(
+            select(AccountSavedVoice).where(
+                AccountSavedVoice.account_key == account_key,
+                AccountSavedVoice.saved_voice_id == saved_voice_id,
+            )
+        )
+        if saved_voice is None:
+            raise HTTPException(status_code=404, detail="Saved voice not found")
+        reference_uri = str((saved_voice.metadata_json or {}).get("reference_audio_uri") or "").strip()
+        if not reference_uri:
+            raise HTTPException(status_code=404, detail="Reference audio not found")
+        asset_path = storage.uri_to_path(reference_uri)
+        if not asset_path.exists():
+            raise HTTPException(status_code=404, detail="Reference audio file not found")
+        media_type = guess_type(asset_path.name)[0] or "application/octet-stream"
+        return FileResponse(asset_path, media_type=media_type, filename=asset_path.name)
+
+
+@app.post("/workspace/accounts/{account_key}/saved-voices/upload", response_model=SavedVoiceView)
+async def upload_saved_voice_endpoint(
+    account_key: str,
+    label: str = Form(""),
+    preview_text: str = Form(""),
+    file: UploadFile = File(...),
+) -> SavedVoiceView:
+    suffix = Path(file.filename or "reference.bin").suffix
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as handle:
+        handle.write(await file.read())
+        upload_path = Path(handle.name)
+    try:
+        with SessionLocal() as session:
+            return create_saved_voice_from_upload(
+                session,
+                storage,
+                settings,
+                build_voice_onboarder(settings),
+                account_key,
+                source_path=upload_path,
+                filename=file.filename or "reference.bin",
+                label=label,
+                preview_text=preview_text or None,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        if upload_path.exists():
+            upload_path.unlink()
+
+
+@app.post("/workspace/wallets/{account_key}/topups", response_model=CreditWalletView)
+def top_up_workspace_wallet_endpoint(
+    account_key: str,
+    top_up_request: CreditWalletTopUpRequest = Body(...),
+) -> CreditWalletView:
+    with SessionLocal() as session:
+        return top_up_credit_wallet(session, account_key, top_up_request)
+
+
+@app.get("/workspace/credit-packs", response_model=list[CreditPackView])
+def list_credit_packs_endpoint() -> list[CreditPackView]:
+    return list_credit_packs(settings)
+
+
+@app.post("/workspace/wallets/{account_key}/credit-packs/{pack_id}/checkout", response_model=CreditPackCheckoutView)
+def start_credit_pack_checkout_endpoint(account_key: str, pack_id: str) -> CreditPackCheckoutView:
+    with SessionLocal() as session:
+        try:
+            return start_credit_pack_checkout(
+                session,
+                account_key,
+                pack_id,
+                settings=settings,
+                payment_provider=build_payment_provider(settings),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/workspace/wallets/{account_key}/credit-pack-checkouts/current", response_model=CreditPackCheckoutView)
+def get_current_credit_pack_checkout_endpoint(account_key: str) -> CreditPackCheckoutView:
+    with SessionLocal() as session:
+        checkout = get_current_credit_pack_checkout(session, account_key, settings=settings)
+        if checkout is None:
+            raise HTTPException(status_code=404, detail="No active credit pack checkout")
+        return checkout
+
+
+@app.post(
+    "/workspace/wallets/{account_key}/credit-pack-checkouts/{payment_id}/complete",
+    response_model=CreditWalletView,
+)
+def complete_credit_pack_checkout_endpoint(account_key: str, payment_id: str) -> CreditWalletView:
+    with SessionLocal() as session:
+        wallet = complete_credit_pack_checkout(session, account_key, payment_id, settings=settings)
+        if wallet is None:
+            raise HTTPException(status_code=404, detail="Credit pack checkout not found")
+        return wallet
+
+
+@app.get("/workspace/jobs/{job_id}/segments/{segment_id}/workbench", response_model=SegmentWorkbenchView)
+def get_workspace_segment_workbench_endpoint(
+    job_id: str,
+    segment_id: str,
+    access_token: str | None = None,
+) -> SegmentWorkbenchView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        workbench = get_workspace_segment_workbench(session, job_id, segment_id)
+        if workbench is None:
+            raise HTTPException(status_code=404, detail="Segment workbench not found")
+        return _publicize_segment_workbench_view(workbench, access_token=access_token)
+
+
+@app.put("/workspace/jobs/{job_id}/segments/{segment_id}/workbench", response_model=SegmentWorkbenchView)
+def update_workspace_segment_workbench_endpoint(
+    job_id: str,
+    segment_id: str,
+    draft_update: SegmentWorkbenchDraft = Body(...),
+    access_token: str | None = None,
+) -> SegmentWorkbenchView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        workbench = update_workspace_segment_workbench_draft(session, job_id, segment_id, draft_update)
+        if workbench is None:
+            raise HTTPException(status_code=404, detail="Segment workbench not found")
+        return _publicize_segment_workbench_view(workbench, access_token=access_token)
+
+
+@app.put("/workspace/jobs/{job_id}/segments/{segment_id}/review-status", response_model=SegmentWorkbenchView)
+def update_workspace_segment_review_status_endpoint(
+    job_id: str,
+    segment_id: str,
+    review_update: SegmentReviewStatusUpdate = Body(...),
+    access_token: str | None = None,
+) -> SegmentWorkbenchView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        workbench = update_workspace_segment_review_status(session, job_id, segment_id, review_update)
+        if workbench is None:
+            raise HTTPException(status_code=404, detail="Segment workbench not found")
+        return _publicize_segment_workbench_view(workbench, access_token=access_token)
+
+
+@app.post("/workspace/jobs/{job_id}/segments/{segment_id}/split", response_model=SegmentEditResponse)
+def split_workspace_segment_endpoint(
+    job_id: str,
+    segment_id: str,
+    split_request: SegmentSplitRequest = Body(...),
+    access_token: str | None = None,
+) -> SegmentEditResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            result = split_workspace_segment(session, job_id, segment_id, split_request, settings=settings)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="Segment not found")
+        return result
+
+
+@app.post("/workspace/jobs/{job_id}/segments/{segment_id}/merge", response_model=SegmentEditResponse)
+def merge_workspace_segment_endpoint(
+    job_id: str,
+    segment_id: str,
+    merge_request: SegmentMergeRequest = Body(...),
+    access_token: str | None = None,
+) -> SegmentEditResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            result = merge_workspace_segment(session, job_id, segment_id, merge_request)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if result is None:
+            raise HTTPException(status_code=404, detail="Segment not found")
+        return result
+
+
+@app.post(
+    "/workspace/jobs/{job_id}/segments/{segment_id}/workbench/regenerate",
+    response_model=SegmentWorkbenchRegenerateResponse,
+)
+def regenerate_workspace_segment_endpoint(
+    job_id: str,
+    segment_id: str,
+    regenerate_request: SegmentWorkbenchRegenerateRequest = Body(...),
+    access_token: str | None = None,
+) -> SegmentWorkbenchRegenerateResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        result = regenerate_workspace_segment(session, job_id, segment_id, regenerate_request)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Segment workbench not found")
+        return result
+
+
+@app.post(
+    "/workspace/jobs/{job_id}/segments/{segment_id}/workbench/apply",
+    response_model=SegmentWorkbenchApplyResponse,
+)
+def apply_workspace_segment_endpoint(
+    job_id: str,
+    segment_id: str,
+    access_token: str | None = None,
+) -> SegmentWorkbenchApplyResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        result = apply_workspace_segment_to_final_mix(
+            session,
+            job_id,
+            segment_id,
+            force_segment_remix=settings.tts_synthesis_mode == "dialogue",
+        )
+        if result is None:
+            raise HTTPException(status_code=404, detail="Segment workbench not found")
+        return result
 
 
 @app.get("/jobs")
@@ -292,6 +991,77 @@ def _load_diarization_review_payload(session, job_id: str) -> dict:
     ).all()
     payload = load_latest_json_asset(storage, assets) if assets else None
     return payload or default_diarization_review_payload()
+
+
+def _require_workspace_job_access(session, job_id: str, access_token: str | None) -> Job:
+    job = session.get(Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    presentation = job.presentation_state
+    if presentation and presentation.is_anonymous and presentation.access_token and access_token != presentation.access_token:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return job
+
+
+def _publicize_workspace_job_view(detail: WorkspaceJobView) -> WorkspaceJobView:
+    if detail.preview.asset_id is None:
+        return detail
+    access_suffix = f"?access_token={detail.access_token}" if detail.access_token else ""
+    preview_uri = f"/workspace/jobs/{detail.job_id}/assets/{detail.preview.asset_id}{access_suffix}"
+    return detail.model_copy(
+        update={
+            "preview": detail.preview.model_copy(
+                update={
+                    "uri": preview_uri,
+                }
+            )
+        }
+    )
+
+
+def _publicize_segment_workbench_view(
+    detail: SegmentWorkbenchView,
+    *,
+    access_token: str | None,
+) -> SegmentWorkbenchView:
+    return detail.model_copy(
+        update={
+            "source_audio": _publicize_audio_slot(detail.job_id, detail.source_audio, access_token=access_token),
+            "tts_audio": _publicize_audio_slot(detail.job_id, detail.tts_audio, access_token=access_token),
+            "aligned_audio": _publicize_audio_slot(detail.job_id, detail.aligned_audio, access_token=access_token),
+            "history": [
+                entry.model_copy(
+                    update={
+                        "source_audio": _publicize_audio_slot(detail.job_id, entry.source_audio, access_token=access_token),
+                        "tts_audio": _publicize_audio_slot(detail.job_id, entry.tts_audio, access_token=access_token),
+                        "aligned_audio": _publicize_audio_slot(detail.job_id, entry.aligned_audio, access_token=access_token),
+                    }
+                )
+                for entry in detail.history
+            ],
+        }
+    )
+
+
+def _publicize_audio_slot(job_id: str, slot, *, access_token: str | None):
+    if slot.asset_id is None:
+        return slot
+    access_suffix = f"?access_token={access_token}" if access_token else ""
+    return slot.model_copy(
+        update={
+            "uri": f"/workspace/jobs/{job_id}/assets/{slot.asset_id}{access_suffix}",
+        }
+    )
+
+
+def _workspace_asset_allowed(job: Job, asset: MediaAsset) -> bool:
+    presentation = job.presentation_state
+    if presentation is None or presentation.unlock_status == "UNLOCKED":
+        return True
+    if asset.kind not in {AssetKind.FINAL_VIDEO.value, AssetKind.MIXED_AUDIO.value}:
+        return True
+    preview = _build_preview_state(job.assets, presentation)
+    return asset.asset_id == preview.get("asset_id")
 
 
 _SMOKE_TEST_HTML = """

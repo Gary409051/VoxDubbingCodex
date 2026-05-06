@@ -15,8 +15,18 @@ class LocalObjectStorage:
         target.parent.mkdir(parents=True, exist_ok=True)
         return target
 
+    def build_account_path(self, account_key: str, relative_name: str) -> Path:
+        target = self.root / "accounts" / account_key / relative_name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        return target
+
     def store_upload(self, job_id: str, source_path: Path, filename: str) -> str:
         target = self.build_job_path(job_id, f"uploads/{filename}")
+        shutil.copy2(source_path, target)
+        return target.resolve().as_uri()
+
+    def store_account_upload(self, account_key: str, relative_name: str, source_path: Path) -> str:
+        target = self.build_account_path(account_key, relative_name)
         shutil.copy2(source_path, target)
         return target.resolve().as_uri()
 

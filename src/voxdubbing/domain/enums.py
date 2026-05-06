@@ -8,6 +8,35 @@ class ProcessingStatus(StrEnum):
     FAILED = "FAILED"
 
 
+class JobMode(StrEnum):
+    INSTANT = "instant"
+    STUDIO = "studio"
+
+
+class PreviewStatus(StrEnum):
+    PENDING = "PENDING"
+    READY = "READY"
+    UNAVAILABLE = "UNAVAILABLE"
+
+
+class PaymentStatus(StrEnum):
+    PENDING = "PENDING"
+    PROCESSING = "PROCESSING"
+    PAID = "PAID"
+    FAILED = "FAILED"
+
+
+class UnlockStatus(StrEnum):
+    LOCKED = "LOCKED"
+    UNLOCKED = "UNLOCKED"
+
+
+class SegmentReviewStatus(StrEnum):
+    UNREVIEWED = "unreviewed"
+    APPROVED = "approved"
+    NEEDS_WORK = "needs_work"
+
+
 class PipelineStage(StrEnum):
     AUDIO_EXTRACT = "AUDIO_EXTRACT"
     SPEECH_ANALYZE = "SPEECH_ANALYZE"
