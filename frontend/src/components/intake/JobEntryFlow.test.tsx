@@ -117,6 +117,29 @@ describe("JobEntryFlow", () => {
     expect(await screen.findByText("Backend said no")).toBeInTheDocument();
   });
 
+  it("moves between workflow choices with arrow keys", async () => {
+    const user = userEvent.setup();
+
+    renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
+
+    await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
+    await user.type(screen.getByLabelText(/target language/i), "fr");
+
+    const automation = screen.getByRole("radio", { name: /automation/i });
+    const studio = screen.getByRole("radio", { name: /studio control/i });
+
+    automation.focus();
+    await user.keyboard("{ArrowRight}");
+
+    expect(studio).toBeChecked();
+    expect(studio).toHaveFocus();
+
+    await user.keyboard("{ArrowLeft}");
+
+    expect(automation).toBeChecked();
+    expect(automation).toHaveFocus();
+  });
+
   it("hydrates stored account defaults into the shared flow on the new job page", async () => {
     const user = userEvent.setup();
     getStoredAccountKeyMock.mockReturnValue("acct_saved");
