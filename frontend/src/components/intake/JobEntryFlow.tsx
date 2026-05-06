@@ -28,18 +28,20 @@ export function JobEntryFlow({
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [targetLanguageTouched, setTargetLanguageTouched] = useState(false);
+  const [modeTouched, setModeTouched] = useState(false);
 
   useEffect(() => {
-    if (!file) {
+    if (!targetLanguageTouched) {
       setTargetLanguage(defaultTargetLanguage);
     }
-  }, [defaultTargetLanguage, file]);
+  }, [defaultTargetLanguage, targetLanguageTouched]);
 
   useEffect(() => {
-    if (!file) {
+    if (!modeTouched) {
       setMode(defaultMode);
     }
-  }, [defaultMode, file]);
+  }, [defaultMode, modeTouched]);
 
   const canChooseMode = Boolean(file) && targetLanguage.trim().length > 0;
   const submitLabel = useMemo(
@@ -114,6 +116,7 @@ export function JobEntryFlow({
           id={targetLanguageId}
           value={targetLanguage}
           onChange={(event) => {
+            setTargetLanguageTouched(true);
             setTargetLanguage(event.target.value);
             setError(null);
           }}
@@ -122,7 +125,13 @@ export function JobEntryFlow({
 
       {canChooseMode ? (
         <>
-          <ModeChoicePanel mode={mode} onModeChange={setMode} />
+          <ModeChoicePanel
+            mode={mode}
+            onModeChange={(nextMode) => {
+              setModeTouched(true);
+              setMode(nextMode);
+            }}
+          />
           <div className="button-row wrap">
             <button className="button primary" type="submit" disabled={submitting}>
               {submitting ? t("working") : submitLabel}

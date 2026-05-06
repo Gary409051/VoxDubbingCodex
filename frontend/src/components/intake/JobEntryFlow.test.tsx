@@ -41,6 +41,17 @@ function LocationProbe() {
   return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+
+  return { promise, resolve, reject };
+}
+
 describe("JobEntryFlow", () => {
   beforeEach(() => {
     createWorkspaceJobMock.mockReset();
@@ -178,5 +189,63 @@ describe("JobEntryFlow", () => {
     });
 
     expect(getAccountWorkspaceMock).toHaveBeenCalledWith("acct_saved");
+  });
+
+  it("applies late async defaults to untouched fields even after upload begins", async () => {
+    const user = userEvent.setup();
+    const accountRequest = deferred<{
+      profile: { default_target_language: string; default_mode: "instant" | "studio" };
+    }>();
+
+    getStoredAccountKeyMock.mockReturnValue("acct_saved");
+    getAccountWorkspaceMock.mockReturnValue(accountRequest.promise);
+
+    renderInRouter(<NewJobPage />);
+
+    await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
+
+    accountRequest.resolve({
+      profile: {
+        default_target_language: "fr",
+        default_mode: "studio",
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/target language/i)).toHaveValue("fr");
+    });
+
+    expect(screen.getByRole("radio", { name: /studio control/i })).toBeChecked();
+  });
+
+  it("does not overwrite fields the user already changed before async defaults resolve", async () => {
+    const user = userEvent.setup();
+    const accountRequest = deferred<{
+      profile: { default_target_language: string; default_mode: "instant" | "studio" };
+    }>();
+
+    getStoredAccountKeyMock.mockReturnValue("acct_saved");
+    getAccountWorkspaceMock.mockReturnValue(accountRequest.promise);
+
+    renderInRouter(<NewJobPage />);
+
+    const targetLanguageInput = screen.getByLabelText(/target language/i);
+    await user.clear(targetLanguageInput);
+    await user.type(targetLanguageInput, "es");
+    await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
+    await user.click(screen.getByRole("radio", { name: /studio control/i }));
+
+    accountRequest.resolve({
+      profile: {
+        default_target_language: "fr",
+        default_mode: "instant",
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/target language/i)).toHaveValue("es");
+    });
+
+    expect(screen.getByRole("radio", { name: /studio control/i })).toBeChecked();
   });
 });
