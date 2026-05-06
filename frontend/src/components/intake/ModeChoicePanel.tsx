@@ -1,3 +1,5 @@
+import { useId } from "react";
+
 import type { JobMode } from "../../types";
 import { useI18n } from "../../i18n/I18nProvider";
 
@@ -8,15 +10,19 @@ interface ModeChoicePanelProps {
 
 export function ModeChoicePanel({ mode, onModeChange }: ModeChoicePanelProps) {
   const { t } = useI18n();
+  const titleId = useId();
 
   return (
     <div className="stack">
       <p className="eyebrow">{t("entryModeChoiceEyebrow")}</p>
-      <h2>{t("entryModeChoiceTitle")}</h2>
+      <h2 id={titleId}>{t("entryModeChoiceTitle")}</h2>
       <p className="muted">{t("entryModeChoiceBody")}</p>
-      <div className="mode-grid">
+      <div className="mode-grid" role="radiogroup" aria-labelledby={titleId}>
         <button
+          aria-checked={mode === "instant"}
           className={`mode-card ${mode === "instant" ? "active" : ""}`}
+          role="radio"
+          tabIndex={mode === "instant" ? 0 : -1}
           type="button"
           onClick={() => onModeChange("instant")}
         >
@@ -24,7 +30,10 @@ export function ModeChoicePanel({ mode, onModeChange }: ModeChoicePanelProps) {
           <span>{t("entryModeInstantBody")}</span>
         </button>
         <button
+          aria-checked={mode === "studio"}
           className={`mode-card ${mode === "studio" ? "active" : ""}`}
+          role="radio"
+          tabIndex={mode === "studio" ? 0 : -1}
           type="button"
           onClick={() => onModeChange("studio")}
         >

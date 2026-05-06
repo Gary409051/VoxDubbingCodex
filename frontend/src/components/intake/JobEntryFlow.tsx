@@ -70,8 +70,12 @@ export function JobEntryFlow({
       });
       const search = job.access_token ? `?access_token=${encodeURIComponent(job.access_token)}` : "";
       navigate(`/jobs/${job.job_id}${search}`);
-    } catch {
-      setError(t("entryCreateError"));
+    } catch (submissionError) {
+      setError(
+        submissionError instanceof Error && submissionError.message.trim()
+          ? submissionError.message
+          : t("entryCreateError"),
+      );
     } finally {
       setSubmitting(false);
     }

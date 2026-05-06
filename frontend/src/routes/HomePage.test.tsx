@@ -18,7 +18,7 @@ describe("HomePage", () => {
     await user.type(targetLanguageInput, "fr");
 
     expect(screen.getByRole("heading", { name: /choose your workflow/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /automation/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /studio control/i })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /automation/i })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /studio control/i })).toBeInTheDocument();
   });
 });

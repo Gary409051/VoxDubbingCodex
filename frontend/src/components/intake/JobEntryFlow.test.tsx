@@ -1,0 +1,144 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { I18nProvider } from "../../i18n/I18nProvider";
+import { NewJobPage } from "../../routes/NewJobPage";
+import { JobEntryFlow } from "./JobEntryFlow";
+
+const {
+  createWorkspaceJobMock,
+  getAccountWorkspaceMock,
+  getStoredAccountKeyMock,
+} = vi.hoisted(() => ({
+  createWorkspaceJobMock: vi.fn(),
+  getAccountWorkspaceMock: vi.fn(),
+  getStoredAccountKeyMock: vi.fn(),
+}));
+
+vi.mock("../../api/client", () => ({
+  createWorkspaceJob: createWorkspaceJobMock,
+  getAccountWorkspace: getAccountWorkspaceMock,
+}));
+
+vi.mock("../../lib/accountSession", () => ({
+  getStoredAccountKey: getStoredAccountKeyMock,
+}));
+
+function renderInRouter(ui: ReactNode, initialEntries = ["/"]) {
+  return render(
+    <MemoryRouter initialEntries={initialEntries}>
+      <I18nProvider>{ui}</I18nProvider>
+    </MemoryRouter>,
+  );
+}
+
+function LocationProbe() {
+  const location = useLocation();
+
+  return <div data-testid="location">{`${location.pathname}${location.search}`}</div>;
+}
+
+describe("JobEntryFlow", () => {
+  beforeEach(() => {
+    createWorkspaceJobMock.mockReset();
+    getAccountWorkspaceMock.mockReset();
+    getStoredAccountKeyMock.mockReset();
+  });
+
+  it("keeps workflow choice hidden until upload and target language are both ready", async () => {
+    const user = userEvent.setup();
+
+    renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
+
+    const sourceVideoInput = screen.getByLabelText(/choose source video/i);
+    const targetLanguageInput = screen.getByLabelText(/target language/i);
+
+    expect(screen.queryByRole("heading", { name: /choose your workflow/i })).not.toBeInTheDocument();
+
+    await user.upload(sourceVideoInput, new File(["video"], "clip.mp4", { type: "video/mp4" }));
+    expect(screen.queryByRole("heading", { name: /choose your workflow/i })).not.toBeInTheDocument();
+
+    await user.type(targetLanguageInput, "fr");
+
+    expect(screen.getByRole("heading", { name: /choose your workflow/i })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /automation/i })).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: /studio control/i })).toBeInTheDocument();
+  });
+
+  it("submits and navigates to the created job route with access token when present", async () => {
+    const user = userEvent.setup();
+    createWorkspaceJobMock.mockResolvedValue({
+      job_id: "job-123",
+      access_token: "token-abc",
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <I18nProvider>
+          <Routes>
+            <Route path="/" element={<JobEntryFlow defaultTargetLanguage="" />} />
+            <Route path="/jobs/:jobId" element={<LocationProbe />} />
+          </Routes>
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+
+    const file = new File(["video"], "clip.mp4", { type: "video/mp4" });
+    await user.upload(screen.getByLabelText(/choose source video/i), file);
+    await user.type(screen.getByLabelText(/target language/i), "fr");
+    await user.click(screen.getByRole("button", { name: /start dubbing/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent("/jobs/job-123?access_token=token-abc");
+    });
+
+    expect(createWorkspaceJobMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetLanguage: "fr",
+        mode: "instant",
+        file,
+      }),
+    );
+  });
+
+  it("surfaces a specific submission error message when available", async () => {
+    const user = userEvent.setup();
+    createWorkspaceJobMock.mockRejectedValue(new Error("Backend said no"));
+
+    renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
+
+    await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
+    await user.type(screen.getByLabelText(/target language/i), "fr");
+    await user.click(screen.getByRole("button", { name: /start dubbing/i }));
+
+    expect(await screen.findByText("Backend said no")).toBeInTheDocument();
+  });
+
+  it("hydrates stored account defaults into the shared flow on the new job page", async () => {
+    const user = userEvent.setup();
+    getStoredAccountKeyMock.mockReturnValue("acct_saved");
+    getAccountWorkspaceMock.mockResolvedValue({
+      profile: {
+        default_target_language: "fr",
+        default_mode: "studio",
+      },
+    });
+
+    renderInRouter(<NewJobPage />);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/target language/i)).toHaveValue("fr");
+    });
+
+    await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("radio", { name: /studio control/i })).toBeChecked();
+    });
+
+    expect(getAccountWorkspaceMock).toHaveBeenCalledWith("acct_saved");
+  });
+});
