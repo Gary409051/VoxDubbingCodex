@@ -89,7 +89,7 @@ describe("JobEntryFlow", () => {
     const file = new File(["video"], "clip.mp4", { type: "video/mp4" });
     await user.upload(screen.getByLabelText(/choose source video/i), file);
     await user.type(screen.getByLabelText(/target language/i), "fr");
-    await user.click(screen.getByRole("button", { name: /start dubbing/i }));
+    await user.click(screen.getByRole("button", { name: /start automation/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent("/jobs/job-123?access_token=token-abc");
@@ -112,7 +112,7 @@ describe("JobEntryFlow", () => {
 
     await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
     await user.type(screen.getByLabelText(/target language/i), "fr");
-    await user.click(screen.getByRole("button", { name: /start dubbing/i }));
+    await user.click(screen.getByRole("button", { name: /start automation/i }));
 
     expect(await screen.findByText("Backend said no")).toBeInTheDocument();
   });
@@ -138,6 +138,21 @@ describe("JobEntryFlow", () => {
 
     expect(automation).toBeChecked();
     expect(automation).toHaveFocus();
+  });
+
+  it("uses the current mode-specific submit label as the button accessible name", async () => {
+    const user = userEvent.setup();
+
+    renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
+
+    await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
+    await user.type(screen.getByLabelText(/target language/i), "fr");
+
+    expect(screen.getByRole("button", { name: /start automation/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: /studio control/i }));
+
+    expect(screen.getByRole("button", { name: /start studio control/i })).toBeInTheDocument();
   });
 
   it("hydrates stored account defaults into the shared flow on the new job page", async () => {

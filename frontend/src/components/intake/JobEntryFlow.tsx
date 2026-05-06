@@ -124,13 +124,8 @@ export function JobEntryFlow({
         <>
           <ModeChoicePanel mode={mode} onModeChange={setMode} />
           <div className="button-row wrap">
-            <button
-              aria-label={submitting ? t("working") : t("uploadSubmit")}
-              className="button primary"
-              type="submit"
-              disabled={submitting}
-            >
-              <span aria-hidden="true">{submitting ? t("working") : submitLabel}</span>
+            <button className="button primary" type="submit" disabled={submitting}>
+              {submitting ? t("working") : submitLabel}
             </button>
           </div>
         </>
