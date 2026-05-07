@@ -335,6 +335,25 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByRole("textbox", { name: /transcript text/i })).toBeInTheDocument();
   });
 
+  it("shows the translation checkpoint when the studio workflow is in translation review", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "TRANSLATE",
+        pending_stage: "VOICE_ONBOARD",
+        requires_review: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/review translated lines before dubbing/i)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
+  });
+
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
     getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });

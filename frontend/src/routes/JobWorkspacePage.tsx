@@ -31,6 +31,8 @@ import {
 } from "../api/client";
 import { StepOneContextRail } from "../components/studio/StepOneContextRail";
 import { StepOneReviewPanel } from "../components/studio/StepOneReviewPanel";
+import { StepThreeContextRail } from "../components/studio/StepThreeContextRail";
+import { StepThreeTranslationPanel } from "../components/studio/StepThreeTranslationPanel";
 import { StepTwoContextRail } from "../components/studio/StepTwoContextRail";
 import { StepTwoTranscriptPanel } from "../components/studio/StepTwoTranscriptPanel";
 import { StudioWorkspaceShell } from "../components/studio/StudioWorkspaceShell";
@@ -43,6 +45,7 @@ import {
   removeSpeakerAndReassignSegments,
   type StepOneDraft,
 } from "../lib/studioStepOne";
+import { buildStepThreeDraft, type StepThreeDraft } from "../lib/studioStepThree";
 import { buildStepTwoDraft, type StepTwoDraft } from "../lib/studioStepTwo";
 import { deriveStudioCurrentStep } from "../lib/studioWorkflow";
 import type {
@@ -265,12 +268,16 @@ export function JobWorkspacePage() {
   const [diarizationReview, setDiarizationReview] = useState<DiarizationReviewUpdate | null>(null);
   const [stepOneDraft, setStepOneDraft] = useState<StepOneDraft | null>(null);
   const [stepOneSaving, setStepOneSaving] = useState(false);
+  const [stepThreeDraft, setStepThreeDraft] = useState<StepThreeDraft | null>(null);
+  const [stepThreeSaving, setStepThreeSaving] = useState(false);
+  const [stepThreeWorkbench, setStepThreeWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [stepTwoDraft, setStepTwoDraft] = useState<StepTwoDraft | null>(null);
   const [stepTwoSaving, setStepTwoSaving] = useState(false);
   const [stepTwoWorkbench, setStepTwoWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [playbackRange, setPlaybackRange] = useState({ start: 0, end: 0 });
   const [selectedStepOneSpeakerId, setSelectedStepOneSpeakerId] = useState<string | null>(null);
   const [selectedStepOneSegmentId, setSelectedStepOneSegmentId] = useState<string | null>(null);
+  const [selectedStepThreeSegmentId, setSelectedStepThreeSegmentId] = useState<string | null>(null);
   const [selectedStepTwoSegmentId, setSelectedStepTwoSegmentId] = useState<string | null>(null);
   const [jobSettings, setJobSettings] = useState<WorkspaceJobSettings | null>(null);
   const [workbench, setWorkbench] = useState<SegmentWorkbenchView | null>(null);
@@ -574,6 +581,30 @@ export function JobWorkspacePage() {
   }, [currentStudioStep, detail, selectedStepTwoSegmentId]);
 
   useEffect(() => {
+    if (currentStudioStep !== "translation" || !detail) {
+      return;
+    }
+
+    const nextDraft = buildStepThreeDraft(detail.segments);
+    const nextSelectedSegmentId = selectedStepThreeSegmentId ?? nextDraft.selectedSegmentId;
+    const selectedRow = nextDraft.rows.find((row) => row.segmentId === nextSelectedSegmentId) ?? nextDraft.rows[0] ?? null;
+
+    setStepThreeDraft({
+      ...nextDraft,
+      selectedSegmentId: selectedRow?.segmentId ?? null,
+      editorText: selectedRow?.displayText ?? "",
+      isDirty: false,
+    });
+    setSelectedStepThreeSegmentId(selectedRow?.segmentId ?? null);
+    if (selectedRow) {
+      setPlaybackRange({
+        start: selectedRow.startSeconds,
+        end: selectedRow.endSeconds,
+      });
+    }
+  }, [currentStudioStep, detail, selectedStepThreeSegmentId]);
+
+  useEffect(() => {
     let cancelled = false;
 
     const loadStepTwoWorkbench = async () => {
@@ -618,6 +649,52 @@ export function JobWorkspacePage() {
       cancelled = true;
     };
   }, [accessToken, currentStudioStep, jobId, selectedStepTwoSegmentId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadStepThreeWorkbench = async () => {
+      if (currentStudioStep !== "translation" || !selectedStepThreeSegmentId) {
+        setStepThreeWorkbench(null);
+        return;
+      }
+
+      try {
+        const nextWorkbench = await getWorkspaceSegmentWorkbench(jobId, selectedStepThreeSegmentId, accessToken);
+        if (cancelled) {
+          return;
+        }
+
+        setStepThreeWorkbench(nextWorkbench);
+        setStepThreeDraft((current) => {
+          if (!current) return current;
+          const persistedText =
+            nextWorkbench.draft.translated_text.trim()
+            || nextWorkbench.translated_text_current?.trim()
+            || current.rows.find((row) => row.segmentId === selectedStepThreeSegmentId)?.displayText
+            || "";
+          return {
+            ...current,
+            rows: current.rows.map((row) =>
+              row.segmentId === selectedStepThreeSegmentId ? { ...row, displayText: persistedText } : row,
+            ),
+            selectedSegmentId: selectedStepThreeSegmentId,
+            editorText: persistedText,
+            isDirty: false,
+          };
+        });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Failed to load translation draft.");
+        }
+      }
+    };
+
+    void loadStepThreeWorkbench();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, currentStudioStep, jobId, selectedStepThreeSegmentId]);
 
   useEffect(() => {
     if (!job || !stepOneDraft?.isDirty || job.mode !== "studio") {
@@ -694,6 +771,57 @@ export function JobWorkspacePage() {
 
     return () => window.clearTimeout(timeoutId);
   }, [currentStudioStep, job, selectedStepTwoSegmentId, stepTwoDraft, stepTwoWorkbench]);
+
+  useEffect(() => {
+    if (
+      !job
+      || currentStudioStep !== "translation"
+      || !stepThreeDraft?.isDirty
+      || !selectedStepThreeSegmentId
+      || !stepThreeWorkbench
+    ) {
+      return;
+    }
+
+    const draftText = stepThreeDraft.editorText;
+    const timeoutId = window.setTimeout(async () => {
+      setStepThreeSaving(true);
+      try {
+        const updated = await updateWorkspaceSegmentWorkbench(
+          job.job_id,
+          selectedStepThreeSegmentId,
+          {
+            corrected_text: stepThreeWorkbench.draft.corrected_text,
+            translated_text: draftText,
+            tts_emotion_hint: stepThreeWorkbench.draft.tts_emotion_hint,
+            tts_tone_hint: stepThreeWorkbench.draft.tts_tone_hint,
+            notes: stepThreeWorkbench.draft.notes,
+          },
+          job.access_token ?? undefined,
+        );
+        setStepThreeWorkbench(updated);
+        setStepThreeDraft((current) => {
+          if (!current || current.selectedSegmentId !== selectedStepThreeSegmentId) {
+            return current;
+          }
+          return {
+            ...current,
+            rows: current.rows.map((row) =>
+              row.segmentId === selectedStepThreeSegmentId ? { ...row, displayText: draftText } : row,
+            ),
+            editorText: draftText,
+            isDirty: false,
+          };
+        });
+      } catch (saveError) {
+        setError(saveError instanceof Error ? saveError.message : "Failed to autosave Step 3 draft.");
+      } finally {
+        setStepThreeSaving(false);
+      }
+    }, 500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [currentStudioStep, job, selectedStepThreeSegmentId, stepThreeDraft, stepThreeWorkbench]);
 
   const expiryLabel = useMemo(() => {
     if (!job?.expires_at) return "—";
@@ -781,8 +909,44 @@ export function JobWorkspacePage() {
     });
   }
 
+  function handleSelectStepThreeSegment(segmentId: string) {
+    const row = stepThreeDraft?.rows.find((item) => item.segmentId === segmentId) ?? null;
+    setSelectedStepThreeSegmentId(segmentId);
+    if (row) {
+      setPlaybackRange({
+        start: row.startSeconds,
+        end: row.endSeconds,
+      });
+    }
+    setStepThreeDraft((current) => {
+      if (!current || !row) return current;
+      return {
+        ...current,
+        selectedSegmentId: segmentId,
+        editorText: row.displayText,
+      };
+    });
+  }
+
   function handleStepTwoEditorChange(nextValue: string) {
     setStepTwoDraft((current) => {
+      if (!current || !current.selectedSegmentId) {
+        return current;
+      }
+
+      return {
+        ...current,
+        rows: current.rows.map((row) =>
+          row.segmentId === current.selectedSegmentId ? { ...row, displayText: nextValue } : row,
+        ),
+        editorText: nextValue,
+        isDirty: true,
+      };
+    });
+  }
+
+  function handleStepThreeEditorChange(nextValue: string) {
+    setStepThreeDraft((current) => {
       if (!current || !current.selectedSegmentId) {
         return current;
       }
@@ -844,6 +1008,52 @@ export function JobWorkspacePage() {
     }
   }
 
+  async function persistStepThreeDraft() {
+    if (
+      !job
+      || !stepThreeDraft
+      || !stepThreeDraft.selectedSegmentId
+      || !stepThreeWorkbench
+    ) {
+      return;
+    }
+
+    setStepThreeSaving(true);
+    try {
+      const updated = await updateWorkspaceSegmentWorkbench(
+        job.job_id,
+        stepThreeDraft.selectedSegmentId,
+        {
+          corrected_text: stepThreeWorkbench.draft.corrected_text,
+          translated_text: stepThreeDraft.editorText,
+          tts_emotion_hint: stepThreeWorkbench.draft.tts_emotion_hint,
+          tts_tone_hint: stepThreeWorkbench.draft.tts_tone_hint,
+          notes: stepThreeWorkbench.draft.notes,
+        },
+        job.access_token ?? undefined,
+      );
+      setStepThreeWorkbench(updated);
+      setStepThreeDraft((current) => {
+        if (!current || current.selectedSegmentId !== stepThreeDraft.selectedSegmentId) {
+          return current;
+        }
+        return {
+          ...current,
+          rows: current.rows.map((row) =>
+            row.segmentId === stepThreeDraft.selectedSegmentId
+              ? { ...row, displayText: stepThreeDraft.editorText }
+              : row,
+          ),
+          isDirty: false,
+        };
+      });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Failed to save Step 3 draft.");
+    } finally {
+      setStepThreeSaving(false);
+    }
+  }
+
   async function handleSaveStepOneDraft() {
     if (!job || !stepOneDraft) return;
     setStepOneSaving(true);
@@ -896,6 +1106,20 @@ export function JobWorkspacePage() {
       setDetail(refreshedDetail);
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 2 state.");
+    }
+  }
+
+  async function handleApproveStepThree() {
+    await persistStepThreeDraft();
+    try {
+      const [refreshedJob, refreshedDetail] = await Promise.all([
+        getWorkspaceJob(jobId, accessToken),
+        getWorkspaceJobDetail(jobId, accessToken),
+      ]);
+      setJob(refreshedJob);
+      setDetail(refreshedDetail);
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 3 state.");
     }
   }
 
@@ -1659,7 +1883,60 @@ export function JobWorkspacePage() {
         })),
       }
     : undefined;
-  const studioWaveform = stepOneWaveform ?? stepTwoWaveform;
+  const stepThreeWaveform = showStudioShell && currentStudioStep === "translation" && stepThreeDraft && diarizationPreview
+    ? {
+        durationSeconds: diarizationPreview.duration_seconds,
+        points: diarizationPreview.waveform.points,
+        range: playbackRange,
+        onRangeChange: setPlaybackRange,
+        speakerLanes: Array.from(
+          stepThreeDraft.rows.reduce((accumulator, row) => {
+            if (!row.speakerId) return accumulator;
+            const current = accumulator.get(row.speakerId);
+            if (!current) {
+              accumulator.set(row.speakerId, {
+                id: row.speakerId,
+                left: diarizationPreview.duration_seconds > 0 ? (row.startSeconds / diarizationPreview.duration_seconds) * 100 : 0,
+                width:
+                  diarizationPreview.duration_seconds > 0
+                    ? Math.max(3, ((row.endSeconds - row.startSeconds) / diarizationPreview.duration_seconds) * 100)
+                    : 3,
+                color: speakerColorById.get(row.speakerId) ?? "#6c8dff",
+                label: row.speakerId,
+              });
+              return accumulator;
+            }
+
+            const nextStart = Math.min((current.left / 100) * diarizationPreview.duration_seconds, row.startSeconds);
+            const nextEnd = Math.max(
+              ((current.left + current.width) / 100) * diarizationPreview.duration_seconds,
+              row.endSeconds,
+            );
+            accumulator.set(row.speakerId, {
+              ...current,
+              left: diarizationPreview.duration_seconds > 0 ? (nextStart / diarizationPreview.duration_seconds) * 100 : 0,
+              width:
+                diarizationPreview.duration_seconds > 0
+                  ? Math.max(3, ((nextEnd - nextStart) / diarizationPreview.duration_seconds) * 100)
+                  : 3,
+            });
+            return accumulator;
+          }, new Map<string, { id: string; left: number; width: number; color: string; label: string }>()),
+        ).map(([, lane]) => lane),
+        segmentLanes: stepThreeDraft.rows.map((row) => ({
+          id: row.segmentId,
+          left: diarizationPreview.duration_seconds > 0 ? (row.startSeconds / diarizationPreview.duration_seconds) * 100 : 0,
+          width:
+            diarizationPreview.duration_seconds > 0
+              ? Math.max(3, ((row.endSeconds - row.startSeconds) / diarizationPreview.duration_seconds) * 100)
+              : 3,
+          color: speakerColorById.get(row.speakerId ?? "") ?? "#6c8dff",
+          label: row.segmentId,
+          selected: row.segmentId === selectedStepThreeSegmentId,
+        })),
+      }
+    : undefined;
+  const studioWaveform = stepOneWaveform ?? stepTwoWaveform ?? stepThreeWaveform;
 
   const workspaceTabs = (
     <div className="workspace-tabs">
@@ -1749,6 +2026,14 @@ export function JobWorkspacePage() {
                   editorText={stepTwoDraft.editorText}
                   onSelectSegment={handleSelectStepTwoSegment}
                   onEditorTextChange={handleStepTwoEditorChange}
+                />
+              ) : currentStudioStep === "translation" && stepThreeDraft ? (
+                <StepThreeTranslationPanel
+                  rows={stepThreeDraft.rows}
+                  selectedSegmentId={selectedStepThreeSegmentId}
+                  editorText={stepThreeDraft.editorText}
+                  onSelectSegment={handleSelectStepThreeSegment}
+                  onEditorTextChange={handleStepThreeEditorChange}
                 />
               ) : (
               <>
@@ -3305,6 +3590,8 @@ export function JobWorkspacePage() {
           />
         ) : currentStudioStep === "transcription" && stepTwoDraft ? (
           <StepTwoContextRail rows={stepTwoDraft.rows} selectedSegmentId={selectedStepTwoSegmentId} />
+        ) : currentStudioStep === "translation" && stepThreeDraft ? (
+          <StepThreeContextRail rows={stepThreeDraft.rows} selectedSegmentId={selectedStepThreeSegmentId} />
         ) : undefined
       }
       actionBar={
@@ -3334,6 +3621,19 @@ export function JobWorkspacePage() {
                   void handleApproveStepTwo();
                 },
               }
+            : currentStudioStep === "translation"
+              ? {
+                  saveDisabled: !stepThreeDraft || !stepThreeWorkbench || stepThreeSaving,
+                  approveDisabled: !stepThreeDraft || !stepThreeWorkbench || stepThreeSaving,
+                  saveLabel: stepThreeSaving ? t("working") : t("studioSaveDraft"),
+                  approveLabel: stepThreeSaving ? t("working") : t("studioApproveContinue"),
+                  onSave: () => {
+                    void persistStepThreeDraft();
+                  },
+                  onApprove: () => {
+                    void handleApproveStepThree();
+                  },
+                }
           : undefined
       }
     >

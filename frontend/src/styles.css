@@ -965,9 +965,16 @@ audio {
   gap: 18px;
 }
 
+.step-three-layout {
+  display: grid;
+  grid-template-columns: minmax(320px, 1.05fr) minmax(0, 0.95fr);
+  gap: 18px;
+}
+
 .step-one-speaker-list,
 .step-one-segment-list,
-.step-two-reading-list {
+.step-two-reading-list,
+.step-three-reading-list {
   display: grid;
   gap: 10px;
 }
@@ -976,7 +983,17 @@ audio {
   min-width: 0;
 }
 
+.step-three-reading {
+  min-width: 0;
+}
+
 .step-two-reading-list {
+  max-height: min(72vh, 760px);
+  overflow: auto;
+  padding-right: 4px;
+}
+
+.step-three-reading-list {
   max-height: min(72vh, 760px);
   overflow: auto;
   padding-right: 4px;
@@ -997,7 +1014,27 @@ audio {
   text-align: left;
 }
 
+.step-three-reading-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: start;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
 .step-two-reading-row.selected {
+  border-color: rgba(108, 141, 255, 0.4);
+  background: var(--accent-soft);
+}
+
+.step-three-reading-row.selected {
   border-color: rgba(108, 141, 255, 0.4);
   background: var(--accent-soft);
 }
@@ -1008,11 +1045,35 @@ audio {
   min-width: 0;
 }
 
+.step-three-reading-row-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
 .step-two-reading-row-copy strong {
   line-height: 1.35;
 }
 
+.step-three-reading-row-copy strong {
+  line-height: 1.35;
+}
+
 .step-two-reading-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.step-three-reading-source {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.step-three-reading-meta {
   display: flex;
   justify-content: space-between;
   gap: 12px;
@@ -1065,7 +1126,17 @@ audio {
   gap: 18px;
 }
 
+.step-three-reading,
+.step-three-editor {
+  gap: 18px;
+}
+
 .step-two-editor-summary {
+  display: grid;
+  gap: 8px;
+}
+
+.step-three-editor-summary {
   display: grid;
   gap: 8px;
 }
@@ -1074,11 +1145,23 @@ audio {
   min-height: 220px;
 }
 
+.step-three-editor-textarea {
+  min-height: 220px;
+}
+
 .step-two-context-rail {
   gap: 12px;
 }
 
+.step-three-context-rail {
+  gap: 12px;
+}
+
 .step-two-checkpoint-card {
+  background: var(--surface-subtle);
+}
+
+.step-three-checkpoint-card {
   background: var(--surface-subtle);
 }
 
@@ -1473,6 +1556,10 @@ audio {
   }
 
   .step-two-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .step-three-layout {
     grid-template-columns: 1fr;
   }
 
