@@ -364,6 +364,23 @@ export function StepFourVoicePanel({
 
           {selectedRow ? (
             <>
+              <div
+                className="step-four-expression-focus"
+                role="group"
+                aria-label={t("stepFourExpressionFocusAriaLabel")}
+              >
+                <strong>{selectedRow.translatedText || t("stepThreeEmptyLine")}</strong>
+                <span className="step-three-reading-source">
+                  {selectedRow.sourceText || t("stepThreeNoSourceLine")}
+                </span>
+                <span className="step-three-reading-meta">
+                  <span>{selectedRow.speakerId ? `${t("stepThreeSpeakerLabel")} ${selectedRow.speakerId}` : t("stepThreeUnknownSpeaker")}</span>
+                  <span>
+                    {formatTimestamp(selectedRow.startSeconds)} - {formatTimestamp(selectedRow.endSeconds)}
+                  </span>
+                </span>
+              </div>
+
               <div className="step-three-editor-summary">
                 <div className="summary-row">
                   <span>{t("stepThreeEditorSegment")}</span>

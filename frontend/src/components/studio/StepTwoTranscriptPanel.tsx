@@ -91,6 +91,24 @@ export function StepTwoTranscriptPanel({
 
         {selectedRow ? (
           <>
+            <div
+              className="step-two-editor-focus"
+              role="group"
+              aria-label={t("stepTwoEditorFocusAriaLabel")}
+            >
+              <strong>{selectedRow.displayText || t("stepTwoEmptyLine")}</strong>
+              <span className="step-two-reading-meta">
+                <span>
+                  {selectedRow.speakerId
+                    ? `${t("stepTwoSpeakerLabel")} ${selectedRow.speakerId}`
+                    : t("stepTwoUnknownSpeaker")}
+                </span>
+                <span>
+                  {formatTimestamp(selectedRow.startSeconds)} - {formatTimestamp(selectedRow.endSeconds)}
+                </span>
+              </span>
+            </div>
+
             <div className="step-two-editor-summary">
               <div className="summary-row">
                 <span>{t("stepTwoEditorSegment")}</span>

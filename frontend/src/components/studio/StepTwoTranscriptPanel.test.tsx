@@ -53,9 +53,11 @@ describe("StepTwoTranscriptPanel", () => {
 
     const editor = screen.getByRole("textbox", { name: /transcript text/i });
     expect(editor).toHaveValue("Hello there");
+    expect(screen.getByRole("group", { name: /current transcript line/i })).toHaveTextContent("Hello there");
 
     await user.click(screen.getByRole("button", { name: /how are you/i }));
 
     expect(screen.getByRole("textbox", { name: /transcript text/i })).toHaveValue("How are you");
+    expect(screen.getByRole("group", { name: /current transcript line/i })).toHaveTextContent("How are you");
   });
 });

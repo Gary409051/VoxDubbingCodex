@@ -57,8 +57,10 @@ export function StudioWorkspaceShell({
   originalWaveform,
   actionBar,
 }: Props) {
+  const hasActionBar = Boolean(actionBar?.onBack || actionBar?.onSave || actionBar?.onApprove);
+
   return (
-    <section className="studio-shell-v2">
+    <section className={`studio-shell-v2${hasActionBar ? " has-action-bar" : ""}`}>
       <StudioMediaDeck
         showTtsPlayer={showTtsPlayer}
         t={t}

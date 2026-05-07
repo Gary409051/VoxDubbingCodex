@@ -788,6 +788,10 @@ audio {
   gap: 18px;
 }
 
+.studio-shell-v2.has-action-bar {
+  padding-bottom: 108px;
+}
+
 .studio-media-deck {
   display: grid;
   gap: 12px;
@@ -1204,6 +1208,23 @@ audio {
 .step-three-editor-summary {
   display: grid;
   gap: 8px;
+}
+
+.step-two-editor-focus,
+.step-three-editor-focus,
+.step-four-expression-focus {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid rgba(108, 141, 255, 0.22);
+  border-radius: 10px;
+  background: rgba(108, 141, 255, 0.08);
+}
+
+.step-two-editor-focus strong,
+.step-three-editor-focus strong,
+.step-four-expression-focus strong {
+  line-height: 1.4;
 }
 
 .step-two-editor-textarea {
@@ -1723,8 +1744,43 @@ audio {
     grid-template-columns: 1fr;
   }
 
+  .step-two-editor,
+  .step-three-editor {
+    order: 1;
+  }
+
+  .step-two-reading,
+  .step-three-reading {
+    order: 2;
+  }
+
+  .step-two-reading-list,
+  .step-three-reading-list {
+    max-height: min(38vh, 320px);
+  }
+
+  .step-two-reading-row,
+  .step-three-reading-row {
+    padding: 11px 12px;
+  }
+
   .step-four-expression-layout {
     grid-template-columns: 1fr;
+  }
+
+  .step-four-speaker-detail,
+  .step-four-expression-editor {
+    order: 1;
+  }
+
+  .step-four-speaker-roster,
+  .step-four-expression-reading {
+    order: 2;
+  }
+
+  .step-four-speaker-roster,
+  .step-four-expression-list {
+    max-height: min(38vh, 320px);
   }
 
   .workspace-meta-grid {
