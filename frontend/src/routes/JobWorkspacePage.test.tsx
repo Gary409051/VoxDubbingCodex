@@ -599,6 +599,55 @@ describe("JobWorkspacePage", () => {
     expect(await screen.findByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
   });
 
+  it("keeps the approved checkpoint visible with a restart banner when a revisit approval requeues downstream studio work", async () => {
+    const user = userEvent.setup();
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    await user.click(await screen.findByRole("button", { name: /revisit translation/i }));
+    expect(await screen.findByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
+
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "VOICE_ONBOARD",
+        current_status: "PENDING",
+        pending_stage: "TTS",
+        requires_review: false,
+      },
+      preview: {
+        status: "PENDING",
+        uri: null,
+        is_watermarked: true,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce(baseJobDetail);
+
+    await user.click(screen.getByRole("button", { name: /approve and continue/i }));
+
+    expect(await screen.findByText(/translation approved/i)).toBeInTheDocument();
+    expect(screen.getByText(/rebuilding voice setup and dubbed audio/i)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve and continue/i })).not.toBeInTheDocument();
+  });
+
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
     getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });

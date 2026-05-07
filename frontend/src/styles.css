@@ -956,6 +956,13 @@ audio {
 
 .studio-main {
   min-width: 0;
+  display: grid;
+  gap: 16px;
+}
+
+.studio-processing-banner {
+  border-color: rgba(108, 141, 255, 0.3);
+  background: rgba(21, 26, 38, 0.92);
 }
 
 .step-one-layout {

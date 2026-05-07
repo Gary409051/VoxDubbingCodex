@@ -15,6 +15,7 @@ type Props = {
   showTtsPlayer: boolean;
   t: (key: TranslationKey) => string;
   contextRail?: ReactNode;
+  statusBanner?: ReactNode;
   originalAudioUri?: string | null;
   generatedAudioUri?: string | null;
   originalWaveform?: {
@@ -45,6 +46,7 @@ export function StudioWorkspaceShell({
   showTtsPlayer,
   t,
   contextRail,
+  statusBanner,
   originalAudioUri,
   generatedAudioUri,
   originalWaveform,
@@ -61,7 +63,10 @@ export function StudioWorkspaceShell({
       />
       <div className="studio-body">
         <StudioStepRail currentStep={currentStep} job={job} t={t} />
-        <div className="studio-main">{children}</div>
+        <div className="studio-main">
+          {statusBanner}
+          {children}
+        </div>
         <StudioContextRail job={job} t={t}>{contextRail}</StudioContextRail>
       </div>
       <StudioActionBar t={t} {...actionBar} />

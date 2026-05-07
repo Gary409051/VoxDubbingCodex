@@ -282,6 +282,24 @@ function buildStepOneReviewPayload(draft: StepOneDraft): DiarizationReviewUpdate
   };
 }
 
+type StudioCheckpointTransitionState = {
+  holdingStep: Exclude<StudioStepId, "review" | "unlock">;
+  nextStep: StudioStepId;
+  title: string;
+  body: string;
+};
+
+function isStudioTransitionReadyForNextReview(
+  transition: StudioCheckpointTransitionState,
+  workflowStep: StudioStepId | null,
+  requiresReview: boolean,
+) {
+  if (transition.nextStep === "review") {
+    return workflowStep === "review";
+  }
+  return workflowStep === transition.nextStep && requiresReview;
+}
+
 export function JobWorkspacePage() {
   const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -345,14 +363,24 @@ export function JobWorkspacePage() {
   const [speakerUploadPreviewTexts, setSpeakerUploadPreviewTexts] = useState<Record<string, string>>({});
   const [recordingSpeakerId, setRecordingSpeakerId] = useState<string | null>(null);
   const [reviewStepOverride, setReviewStepOverride] = useState<Exclude<StudioStepId, "review" | "unlock"> | null>(null);
+  const [checkpointTransition, setCheckpointTransition] = useState<StudioCheckpointTransitionState | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
   const accessToken = searchParams.get("access_token");
   const activeTab = searchParams.get("tab") ?? "overview";
   const workflowStudioStep = job?.mode === "studio" ? deriveStudioCurrentStep(job) : null;
+  const shouldHoldCheckpointStep =
+    checkpointTransition
+    && !isStudioTransitionReadyForNextReview(
+      checkpointTransition,
+      workflowStudioStep,
+      Boolean(job?.progress.requires_review),
+    );
   const currentStudioStep =
-    workflowStudioStep === "review" && reviewStepOverride
+    shouldHoldCheckpointStep
+      ? checkpointTransition.holdingStep
+      : workflowStudioStep === "review" && reviewStepOverride
       ? reviewStepOverride
       : workflowStudioStep;
 
@@ -389,6 +417,19 @@ export function JobWorkspacePage() {
       setReviewStepOverride(null);
     }
   }, [reviewStepOverride, workflowStudioStep]);
+
+  useEffect(() => {
+    if (
+      checkpointTransition
+      && isStudioTransitionReadyForNextReview(
+        checkpointTransition,
+        workflowStudioStep,
+        Boolean(job?.progress.requires_review),
+      )
+    ) {
+      setCheckpointTransition(null);
+    }
+  }, [checkpointTransition, job?.progress.requires_review, workflowStudioStep]);
 
   useEffect(() => {
     if (workflowStudioStep !== "review") {
@@ -1335,6 +1376,83 @@ export function JobWorkspacePage() {
     }
   }
 
+  function resetDownstreamCheckpointState(step: Exclude<StudioStepId, "review" | "unlock">) {
+    if (step === "diarization") {
+      setTranscriptReview(null);
+      setStepTwoDraft(null);
+      setSelectedStepTwoSegmentId(null);
+      setTranslationReview(null);
+      setStepThreeDraft(null);
+      setSelectedStepThreeSegmentId(null);
+      setVoiceReview(null);
+      setStepFourDraft(null);
+      setSelectedStepFourSegmentId(null);
+      setSelectedStepFourSpeakerId(null);
+      return;
+    }
+    if (step === "transcription") {
+      setTranslationReview(null);
+      setStepThreeDraft(null);
+      setSelectedStepThreeSegmentId(null);
+      setVoiceReview(null);
+      setStepFourDraft(null);
+      setSelectedStepFourSegmentId(null);
+      setSelectedStepFourSpeakerId(null);
+      return;
+    }
+    if (step === "translation") {
+      setVoiceReview(null);
+      setStepFourDraft(null);
+      setSelectedStepFourSegmentId(null);
+      setSelectedStepFourSpeakerId(null);
+    }
+  }
+
+  function buildCheckpointTransitionState(step: Exclude<StudioStepId, "review" | "unlock">): StudioCheckpointTransitionState {
+    if (step === "diarization") {
+      return {
+        holdingStep: "diarization",
+        nextStep: "transcription",
+        title: t("studioTransitionStep1Title"),
+        body: t("studioTransitionStep1Body"),
+      };
+    }
+    if (step === "transcription") {
+      return {
+        holdingStep: "transcription",
+        nextStep: "translation",
+        title: t("studioTransitionStep2Title"),
+        body: t("studioTransitionStep2Body"),
+      };
+    }
+    if (step === "translation") {
+      return {
+        holdingStep: "translation",
+        nextStep: "voices",
+        title: t("studioTransitionStep3Title"),
+        body: t("studioTransitionStep3Body"),
+      };
+    }
+    return {
+      holdingStep: "voices",
+      nextStep: "review",
+      title: t("studioTransitionStep4Title"),
+      body: t("studioTransitionStep4Body"),
+    };
+  }
+
+  async function refreshStudioCheckpointAfterApproval(step: Exclude<StudioStepId, "review" | "unlock">) {
+    const [refreshedJob, refreshedDetail] = await Promise.all([
+      getWorkspaceJob(jobId, accessToken),
+      getWorkspaceJobDetail(jobId, accessToken),
+    ]);
+    setJob(refreshedJob);
+    setDetail(refreshedDetail);
+    setReviewStepOverride(null);
+    resetDownstreamCheckpointState(step);
+    setCheckpointTransition(buildCheckpointTransitionState(step));
+  }
+
   async function handleApproveStepOne() {
     if (!job || !stepOneDraft) return;
     setStepOneSaving(true);
@@ -1349,8 +1467,7 @@ export function JobWorkspacePage() {
       );
       setDiarizationReview(updated);
       setStepOneDraft((current) => (current ? { ...current, isDirty: false } : current));
-      const refreshedJob = await getWorkspaceJob(job.job_id, job.access_token ?? undefined);
-      setJob(refreshedJob);
+      await refreshStudioCheckpointAfterApproval("diarization");
     } catch (approveError) {
       setError(approveError instanceof Error ? approveError.message : "Failed to approve Step 1.");
     } finally {
@@ -1362,12 +1479,7 @@ export function JobWorkspacePage() {
     await persistStepTwoDraft();
     try {
       await approveWorkspaceTranscriptReview(jobId, accessToken);
-      const [refreshedJob, refreshedDetail] = await Promise.all([
-        getWorkspaceJob(jobId, accessToken),
-        getWorkspaceJobDetail(jobId, accessToken),
-      ]);
-      setJob(refreshedJob);
-      setDetail(refreshedDetail);
+      await refreshStudioCheckpointAfterApproval("transcription");
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 2 state.");
     }
@@ -1377,12 +1489,7 @@ export function JobWorkspacePage() {
     await persistStepThreeDraft();
     try {
       await approveWorkspaceTranslationReview(jobId, accessToken);
-      const [refreshedJob, refreshedDetail] = await Promise.all([
-        getWorkspaceJob(jobId, accessToken),
-        getWorkspaceJobDetail(jobId, accessToken),
-      ]);
-      setJob(refreshedJob);
-      setDetail(refreshedDetail);
+      await refreshStudioCheckpointAfterApproval("translation");
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 3 state.");
     }
@@ -1392,12 +1499,7 @@ export function JobWorkspacePage() {
     await persistStepFourDraft();
     try {
       await approveWorkspaceVoiceReview(jobId, accessToken);
-      const [refreshedJob, refreshedDetail] = await Promise.all([
-        getWorkspaceJob(jobId, accessToken),
-        getWorkspaceJobDetail(jobId, accessToken),
-      ]);
-      setJob(refreshedJob);
-      setDetail(refreshedDetail);
+      await refreshStudioCheckpointAfterApproval("voices");
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 4 state.");
     }
@@ -4155,6 +4257,14 @@ export function JobWorkspacePage() {
     return workspaceBody;
   }
 
+  const studioStatusBanner = checkpointTransition ? (
+    <div className="studio-processing-banner panel stack" role="status" aria-live="polite">
+      <p className="eyebrow">{t("studioTransitionKicker")}</p>
+      <strong>{checkpointTransition.title}</strong>
+      <p className="muted">{checkpointTransition.body}</p>
+    </div>
+  ) : null;
+
   return (
     <StudioWorkspaceShell
       job={job}
@@ -4164,6 +4274,7 @@ export function JobWorkspacePage() {
       originalAudioUri={diarizationPreview?.source_audio_uri ?? null}
       generatedAudioUri={selectedStepFourRow?.ttsAudioUri ?? workbench?.tts_audio.uri ?? null}
       originalWaveform={studioWaveform}
+      statusBanner={studioStatusBanner}
       contextRail={
         currentStudioStep === "diarization" && stepOneDraft ? (
           <StepOneContextRail
@@ -4201,7 +4312,9 @@ export function JobWorkspacePage() {
         ) : undefined
       }
       actionBar={
-        isStudioReviewWorkbench
+        checkpointTransition
+          ? undefined
+          : isStudioReviewWorkbench
           ? {
               backLabel: t("reviewResultsReturn"),
               onBack: handleReturnToReviewResults,
