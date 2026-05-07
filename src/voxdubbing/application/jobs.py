@@ -331,7 +331,10 @@ def get_workspace_job_view(
             selectinload(Job.assets),
             selectinload(Job.payment_attempts),
             selectinload(Job.speakers),
-            selectinload(Job.segments),
+            selectinload(Job.segments).selectinload(Segment.asr_result),
+            selectinload(Job.segments).selectinload(Segment.transcript_correction_result),
+            selectinload(Job.segments).selectinload(Segment.translation_result),
+            selectinload(Job.segments).selectinload(Segment.expression_result),
             selectinload(Job.pipeline_runs).selectinload(PipelineRun.tasks),
         )
     )
@@ -346,7 +349,7 @@ def get_workspace_job_view(
 
     latest_run = sorted(job.pipeline_runs, key=lambda run: run.created_at)[-1] if job.pipeline_runs else None
     tasks = latest_run.tasks if latest_run else []
-    progress = _build_progress_state(job.status, tasks)
+    progress = _build_workspace_progress_state(job, tasks, session=session)
     preview = _build_preview_state(job.assets, presentation)
     unlock = {
         "payment_status": presentation.payment_status if presentation else PaymentStatus.PENDING.value,
@@ -3108,3 +3111,67 @@ def _build_progress_state(job_status: str, tasks: list) -> dict:
         "pending_stage": pending_stage,
         "requires_review": current_stage == PipelineStage.SPEAKER_REFINE.value,
     }
+
+
+def _build_workspace_progress_state(job: Job, tasks: list, *, session: Session | None = None) -> dict:
+    progress = _build_progress_state(job.status, tasks)
+    if job.presentation_state is None or job.presentation_state.mode != JobMode.STUDIO.value:
+        return progress
+    return _build_studio_checkpoint_progress_state(job, progress, session=session)
+
+
+def _build_studio_checkpoint_progress_state(
+    job: Job,
+    progress: dict,
+    *,
+    session: Session | None = None,
+) -> dict:
+    if job.status == ProcessingStatus.FAILED.value:
+        return progress
+    if progress.get("current_stage") == PipelineStage.SPEAKER_REFINE.value:
+        return progress
+    if progress.get("requires_review"):
+        return progress
+
+    transcription_approved, _ = _checkpoint_approval_state(job, "transcription", session=session)
+    translation_approved, _ = _checkpoint_approval_state(job, "translation", session=session)
+    voice_approved, _ = _checkpoint_approval_state(job, "voice", session=session)
+
+    if _studio_transcription_review_ready(job) and not transcription_approved:
+        return _studio_review_progress(progress, PipelineStage.TRANSCRIPT_CORRECT, "Review transcription")
+    if transcription_approved and _studio_translation_review_ready(job) and not translation_approved:
+        return _studio_review_progress(progress, PipelineStage.TRANSLATE, "Review translation")
+    if transcription_approved and translation_approved and _studio_voice_review_ready(job) and not voice_approved:
+        return _studio_review_progress(progress, PipelineStage.VOICE_ONBOARD, "Review voice and TTS")
+    return progress
+
+
+def _studio_review_progress(progress: dict, stage: PipelineStage, action: str) -> dict:
+    return {
+        **progress,
+        "current_stage": stage.value,
+        "current_status": ProcessingStatus.DONE.value,
+        "current_action": action,
+        "requires_review": True,
+    }
+
+
+def _studio_transcription_review_ready(job: Job) -> bool:
+    if not job.segments:
+        return False
+    return all(_preferred_source_text(segment) for segment in job.segments)
+
+
+def _studio_translation_review_ready(job: Job) -> bool:
+    if not job.segments:
+        return False
+    return all(
+        segment.translation_result is not None and bool(segment.translation_result.translated_text)
+        for segment in job.segments
+    )
+
+
+def _studio_voice_review_ready(job: Job) -> bool:
+    if not job.segments:
+        return False
+    return all(segment.expression_result is not None for segment in job.segments)

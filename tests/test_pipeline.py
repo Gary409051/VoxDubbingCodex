@@ -52,6 +52,7 @@ from voxdubbing.application.jobs import (
     update_workspace_segment_workbench_draft,
     update_workspace_job_settings,
 )
+from voxdubbing.application.pipeline import create_pipeline_run, ensure_task
 from voxdubbing.infrastructure.assemblyai import (
     AssemblyAISpeechResult,
     AssemblyAIUtterance,
@@ -3030,6 +3031,197 @@ def test_create_job_initializes_product_presentation_state_and_workspace_view(tm
         assert view.unlock.unlock_status == UnlockStatus.LOCKED
         assert view.unlock.full_result_locked is True
         assert view.estimated_dubbed_duration_seconds == 0.0
+
+
+def test_workspace_view_uses_studio_checkpoint_approvals_for_step_progression(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        speaker = Speaker(
+            speaker_id="speaker-studio-progress-1",
+            job_id=job.job_id,
+            label="Speaker A",
+            metadata_json={"voice_assignment": {"voice_id": "voice-1", "source": "auto-cast"}},
+        )
+        segment = Segment(
+            segment_id="segment-studio-progress-1",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=0.0,
+            end_seconds=2.5,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentASR(
+                    segment_id=segment.segment_id,
+                    source_text="raw transcript",
+                    confidence=0.98,
+                    words_json=[],
+                ),
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="corrected transcript",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+                SegmentTranslation(
+                    segment_id=segment.segment_id,
+                    translated_text="translated line",
+                    notes_json={},
+                    model_name="stub-translator",
+                ),
+                SegmentExpression(
+                    segment_id=segment.segment_id,
+                    features_json={"emotion": "warm", "tone": "steady"},
+                    model_name="stub-expression",
+                ),
+            ]
+        )
+        run = create_pipeline_run(session, job)
+        for stage in [
+            PipelineStage.AUDIO_EXTRACT,
+            PipelineStage.SPEECH_ANALYZE,
+            PipelineStage.DIARIZE,
+            PipelineStage.SPEAKER_REFINE,
+            PipelineStage.SEGMENT_OPTIMIZE,
+            PipelineStage.CANONICAL_RECONCILE,
+            PipelineStage.ASR,
+            PipelineStage.EXPRESSION_ANALYZE,
+            PipelineStage.TRANSCRIPT_CORRECT,
+            PipelineStage.TRANSLATE,
+            PipelineStage.VOICE_ONBOARD,
+            PipelineStage.TTS,
+        ]:
+            task = ensure_task(session, run, stage, segment_id=segment.segment_id if stage not in {
+                PipelineStage.AUDIO_EXTRACT,
+                PipelineStage.SPEECH_ANALYZE,
+                PipelineStage.DIARIZE,
+                PipelineStage.SPEAKER_REFINE,
+                PipelineStage.SEGMENT_OPTIMIZE,
+                PipelineStage.CANONICAL_RECONCILE,
+            } else None)
+            task.status = ProcessingStatus.DONE.value
+        pending_task = ensure_task(session, run, PipelineStage.ALIGN, segment_id=segment.segment_id)
+        pending_task.status = ProcessingStatus.PENDING.value
+        session.commit()
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+
+    with session_factory() as session:
+        transcript_view = get_workspace_job_view(session, job_id, access_token=token)
+        assert transcript_view is not None
+        assert transcript_view.progress.current_stage == PipelineStage.TRANSCRIPT_CORRECT
+        assert transcript_view.progress.current_status == ProcessingStatus.DONE
+        assert transcript_view.progress.current_action == "Review transcription"
+        assert transcript_view.progress.requires_review is True
+
+        approval = approve_workspace_transcript_review(session, job_id)
+        assert approval is not None
+
+        translation_view = get_workspace_job_view(session, job_id, access_token=token)
+        assert translation_view is not None
+        assert translation_view.progress.current_stage == PipelineStage.TRANSLATE
+        assert translation_view.progress.current_status == ProcessingStatus.DONE
+        assert translation_view.progress.current_action == "Review translation"
+        assert translation_view.progress.requires_review is True
+
+        approval = approve_workspace_translation_review(session, job_id)
+        assert approval is not None
+
+        voice_view = get_workspace_job_view(session, job_id, access_token=token)
+        assert voice_view is not None
+        assert voice_view.progress.current_stage == PipelineStage.VOICE_ONBOARD
+        assert voice_view.progress.current_status == ProcessingStatus.DONE
+        assert voice_view.progress.current_action == "Review voice and TTS"
+        assert voice_view.progress.requires_review is True
+
+        approval = approve_workspace_voice_review(session, job_id)
+        assert approval is not None
+
+        post_approval_view = get_workspace_job_view(session, job_id, access_token=token)
+        assert post_approval_view is not None
+        assert post_approval_view.progress.current_stage == PipelineStage.ALIGN
+        assert post_approval_view.progress.current_status == ProcessingStatus.PENDING
+        assert post_approval_view.progress.requires_review is False
+
+
+def test_workspace_view_keeps_step_one_review_priority_for_studio_jobs(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        segment = Segment(
+            segment_id="segment-studio-step-one-priority",
+            job_id=job.job_id,
+            speaker_id=None,
+            start_seconds=0.0,
+            end_seconds=2.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                segment,
+                SegmentASR(
+                    segment_id=segment.segment_id,
+                    source_text="raw transcript",
+                    confidence=0.95,
+                    words_json=[],
+                ),
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="corrected transcript",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+            ]
+        )
+        run = create_pipeline_run(session, job)
+        speaker_refine = ensure_task(session, run, PipelineStage.SPEAKER_REFINE)
+        speaker_refine.status = ProcessingStatus.PENDING.value
+        session.commit()
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+
+    with session_factory() as session:
+        view = get_workspace_job_view(session, job_id, access_token=token)
+        assert view is not None
+        assert view.progress.current_stage == PipelineStage.SPEAKER_REFINE
+        assert view.progress.current_action == "Review speakers"
+        assert view.progress.requires_review is True
 
 
 def test_workspace_view_can_expose_ready_preview_state(tmp_path):
