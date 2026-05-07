@@ -1682,7 +1682,6 @@ audio {
   .landing-hero,
   .landing-band,
   .intake-shell,
-  .studio-body,
   .workspace-grid,
   .pricing-grid,
   .pricing-highlight-grid,
@@ -1710,6 +1709,11 @@ audio {
 
   .workspace-meta-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .studio-body {
+    display: flex;
+    flex-direction: column;
   }
 
   .studio-main {
@@ -1809,6 +1813,57 @@ audio {
 }
 
 @media (max-width: 640px) {
+  .brand-copy span,
+  .account-pill-label {
+    display: none;
+  }
+
+  .brand-lockup {
+    gap: 10px;
+  }
+
+  .brand-mark {
+    width: 34px;
+    height: 34px;
+  }
+
+  .page-shell {
+    padding: 20px 16px 28px;
+  }
+
+  .landing-shell,
+  .intake-main {
+    gap: 18px;
+  }
+
+  .landing-copy,
+  .workspace-main-panel,
+  .panel {
+    padding: 16px;
+  }
+
+  .landing-copy h1,
+  .intake-intro h1,
+  .workspace-title-group h1 {
+    font-size: clamp(1.8rem, 9vw, 2.6rem);
+    line-height: 1.05;
+  }
+
+  .landing-subtitle {
+    font-size: 0.98rem;
+    line-height: 1.55;
+  }
+
+  .hero-proof {
+    gap: 8px;
+  }
+
+  .hero-proof-item {
+    min-height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
   .topbar-primary {
     gap: 14px;
   }
@@ -1832,5 +1887,62 @@ audio {
 
   .account-pill {
     width: 100%;
+  }
+
+  .studio-shell-v2 {
+    gap: 14px;
+  }
+
+  .studio-media-deck,
+  .studio-main,
+  .studio-step-rail,
+  .studio-context-rail {
+    gap: 12px;
+  }
+
+  .studio-player-card {
+    padding: 14px;
+  }
+
+  .studio-waveform-stage {
+    gap: 10px;
+  }
+
+  .studio-waveform-bars {
+    height: 88px;
+    padding: 10px;
+  }
+
+  .studio-waveform-empty {
+    min-height: 68px;
+  }
+
+  .studio-waveform-lane-track {
+    min-height: 26px;
+  }
+
+  .studio-waveform-lane-chip {
+    font-size: 11px;
+    padding: 0 8px;
+  }
+
+  .studio-step {
+    gap: 10px;
+    padding: 10px 12px;
+  }
+
+  .studio-step-index {
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
+
+  .studio-step-copy span {
+    font-size: 12px;
+  }
+
+  .studio-step-trail {
+    padding: 2px 7px;
+    font-size: 10px;
   }
 }
