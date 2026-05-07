@@ -30,18 +30,35 @@ function stageIncludes(stageText: string, values: string[]) {
   return values.some((value) => stageText.includes(value));
 }
 
+function deriveStageStep(stageText: string): StudioStepId | null {
+  if (!stageText) return null;
+  if (stageIncludes(stageText, ["VOICE", "TTS", "DUB"])) return "voices";
+  if (stageIncludes(stageText, ["TRANSLATE", "TRANSLATION"])) return "translation";
+  if (stageIncludes(stageText, ["ASR", "TRANSCRIBE", "TRANSCRIPTION", "TRANSCR"])) return "transcription";
+  if (stageIncludes(stageText, ["DIARIZE", "DIARIZATION", "SEGMENT"])) return "diarization";
+  return null;
+}
+
 export function deriveStudioCurrentStep(job: WorkspaceJobView): StudioStepId {
   const currentStage = String(job.progress.current_stage ?? "").toUpperCase();
   const pendingStage = String(job.progress.pending_stage ?? "").toUpperCase();
   const completedStages = job.progress.completed_stages.map((stage) => stage.toUpperCase());
-  const stageText = [currentStage, pendingStage, ...completedStages].join(" ");
+  const previewReady = job.preview.status === "READY" && Boolean(job.preview.uri);
 
   if (job.unlock.unlock_status === "UNLOCKED") return "unlock";
-  if (job.preview.status === "READY") return "review";
-  if (stageIncludes(stageText, ["VOICE", "TTS", "DUB"])) return "voices";
-  if (stageIncludes(stageText, ["TRANSLATE", "TRANSLATION"])) return "translation";
-  if (stageIncludes(stageText, ["TRANSCRIBE", "TRANSCRIPTION", "TRANSCR"])) return "transcription";
-  if (stageIncludes(stageText, ["DIARIZE", "DIARIZATION", "SEGMENT"])) return "diarization";
+  if (previewReady) return "review";
+
+  const currentStep = deriveStageStep(currentStage);
+  if (currentStep) return currentStep;
+
+  const pendingStep = deriveStageStep(pendingStage);
+  if (pendingStep) return pendingStep;
+
+  for (let index = completedStages.length - 1; index >= 0; index -= 1) {
+    const completedStep = deriveStageStep(completedStages[index]);
+    if (completedStep) return completedStep;
+  }
+
   return "diarization";
 }
 

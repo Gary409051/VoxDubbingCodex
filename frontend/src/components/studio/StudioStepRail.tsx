@@ -9,9 +9,10 @@ type Props = {
 
 export function StudioStepRail({ currentStep, job, t }: Props) {
   return (
-    <aside className="studio-step-rail" aria-label="Studio steps">
+    <aside className="studio-step-rail" aria-label={t("studioStepsAriaLabel")}>
       {STUDIO_STEPS.map((step) => {
         const state = deriveStudioStepState(job, step.id);
+        const kickerKey = `studioStep${step.index}Kicker` as const;
 
         return (
           <div
@@ -19,7 +20,7 @@ export function StudioStepRail({ currentStep, job, t }: Props) {
             className={`studio-step ${currentStep === step.id ? "active" : ""} ${state}`}
           >
             <div className="studio-step-index-group">
-              <span className="studio-step-kicker">{`Step ${step.index}`}</span>
+              <span className="studio-step-kicker">{t(kickerKey)}</span>
               <span className="studio-step-index" aria-hidden="true">
                 {step.index}
               </span>

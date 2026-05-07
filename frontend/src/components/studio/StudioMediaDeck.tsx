@@ -5,7 +5,7 @@ type Props = {
 
 export function StudioMediaDeck({ showTtsPlayer, t }: Props) {
   return (
-    <section className="studio-media-deck" aria-label="Studio media">
+    <section className="studio-media-deck" aria-label={t("studioMediaAriaLabel")}>
       <div className="studio-player-card panel stack">
         <div className="studio-player-header">
           <strong>{t("studioOriginalAudio")}</strong>

@@ -4,7 +4,7 @@ type Props = {
 
 export function StudioActionBar({ t }: Props) {
   return (
-    <div className="studio-action-bar" role="toolbar" aria-label="Studio actions">
+    <div className="studio-action-bar" role="toolbar" aria-label={t("studioActionsAriaLabel")}>
       <button type="button" className="button secondary">
         {t("studioBack")}
       </button>
