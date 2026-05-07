@@ -3154,12 +3154,12 @@ def test_workspace_view_uses_studio_checkpoint_approvals_for_step_progression(tm
         assert voice_view.progress.current_action == "Review voice and TTS"
         assert voice_view.progress.requires_review is True
 
-        approval = approve_workspace_voice_review(session, job_id)
+        approval = approve_workspace_voice_review(session, job_id, settings=settings)
         assert approval is not None
 
         post_approval_view = get_workspace_job_view(session, job_id, access_token=token)
         assert post_approval_view is not None
-        assert post_approval_view.progress.current_stage == PipelineStage.ALIGN
+        assert post_approval_view.progress.current_stage == PipelineStage.TTS
         assert post_approval_view.progress.current_status == ProcessingStatus.PENDING
         assert post_approval_view.progress.requires_review is False
 
@@ -4823,10 +4823,26 @@ def test_approve_workspace_transcript_review_marks_checkpoint_state(tmp_path):
         job = create_job(
             session,
             storage,
-            JobCreateRequest(source_language="en", target_language="zh"),
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
             upload_path=source_video,
             upload_filename="source.mp4",
         )
+
+        segment = Segment(
+            segment_id="segment-transcript-approve",
+            job_id=job.job_id,
+            speaker_id=None,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={"studio_review": {"transcription": {"draft_text": "approved transcript draft"}}},
+        )
+        session.add(segment)
+        session.add(
+            SegmentASR(segment_id=segment.segment_id, source_text="raw transcript", confidence=0.95, words_json=[])
+        )
+        session.commit()
 
         approval = approve_workspace_transcript_review(session, job.job_id)
 
@@ -4837,6 +4853,14 @@ def test_approve_workspace_transcript_review_marks_checkpoint_state(tmp_path):
         checkpoint_state = refreshed_job.presentation_state.metadata_json["studio_checkpoint_state"]["transcription"]
         assert checkpoint_state["approved"] is True
         assert checkpoint_state["approved_at"]
+        refreshed_correction = session.get(SegmentTranscriptCorrection, segment.segment_id)
+        assert refreshed_correction is not None
+        assert refreshed_correction.corrected_text == "approved transcript draft"
+        translate_tasks = session.scalars(
+            select(Task).where(Task.job_id == job.job_id, Task.stage == PipelineStage.TRANSLATE.value)
+        ).all()
+        assert len(translate_tasks) == 1
+        assert translate_tasks[0].status == ProcessingStatus.PENDING.value
 
 
 def test_save_workspace_translation_review_persists_studio_review_metadata(tmp_path):
@@ -4913,10 +4937,31 @@ def test_approve_workspace_translation_review_marks_checkpoint_state(tmp_path):
         job = create_job(
             session,
             storage,
-            JobCreateRequest(source_language="en", target_language="zh"),
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
             upload_path=source_video,
             upload_filename="source.mp4",
         )
+
+        segment = Segment(
+            segment_id="segment-translation-approve",
+            job_id=job.job_id,
+            speaker_id=None,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={"studio_review": {"translation": {"draft_text": "approved translation draft"}}},
+        )
+        session.add(segment)
+        session.add(
+            SegmentTranslation(
+                segment_id=segment.segment_id,
+                translated_text="old translation",
+                notes_json={},
+                model_name="stub-translator",
+            )
+        )
+        session.commit()
 
         approval = approve_workspace_translation_review(session, job.job_id)
 
@@ -4927,6 +4972,15 @@ def test_approve_workspace_translation_review_marks_checkpoint_state(tmp_path):
         checkpoint_state = refreshed_job.presentation_state.metadata_json["studio_checkpoint_state"]["translation"]
         assert checkpoint_state["approved"] is True
         assert checkpoint_state["approved_at"]
+        refreshed_segment = session.get(Segment, segment.segment_id)
+        assert refreshed_segment is not None
+        assert refreshed_segment.translation_result is not None
+        assert refreshed_segment.translation_result.translated_text == "approved translation draft"
+        voice_tasks = session.scalars(
+            select(Task).where(Task.job_id == job.job_id, Task.stage == PipelineStage.VOICE_ONBOARD.value)
+        ).all()
+        assert len(voice_tasks) == 1
+        assert voice_tasks[0].status == ProcessingStatus.PENDING.value
 
 
 def test_save_workspace_voice_review_persists_speaker_and_segment_drafts(tmp_path):
@@ -5008,12 +5062,56 @@ def test_approve_workspace_voice_review_marks_checkpoint_state(tmp_path):
         job = create_job(
             session,
             storage,
-            JobCreateRequest(source_language="en", target_language="zh"),
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
             upload_path=source_video,
             upload_filename="source.mp4",
         )
 
-        approval = approve_workspace_voice_review(session, job.job_id)
+        speaker = Speaker(
+            speaker_id="speaker-voice-approve",
+            job_id=job.job_id,
+            label="Speaker Voice Approve",
+            metadata_json={"voice_assignment": {"voice_id": "voice-123"}},
+        )
+        segment = Segment(
+            segment_id="segment-voice-approve",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={
+                "studio_review": {
+                    "voice": {
+                        "draft_expression_summary": {
+                            "emotion_hint": "intense",
+                            "tone_hint": "urgent",
+                        }
+                    }
+                }
+            },
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentExpression(
+                    segment_id=segment.segment_id,
+                    features_json={"emotion_hint": "warm", "tone_hint": "steady"},
+                    model_name="stub-expression",
+                ),
+                SegmentTranslation(
+                    segment_id=segment.segment_id,
+                    translated_text="translated text",
+                    notes_json={},
+                    model_name="stub-translator",
+                ),
+            ]
+        )
+        session.commit()
+
+        approval = approve_workspace_voice_review(session, job.job_id, settings=settings)
 
         assert approval is not None
         assert approval.approved is True
@@ -5022,6 +5120,16 @@ def test_approve_workspace_voice_review_marks_checkpoint_state(tmp_path):
         checkpoint_state = refreshed_job.presentation_state.metadata_json["studio_checkpoint_state"]["voice"]
         assert checkpoint_state["approved"] is True
         assert checkpoint_state["approved_at"]
+        refreshed_segment = session.get(Segment, segment.segment_id)
+        assert refreshed_segment is not None
+        assert refreshed_segment.expression_result is not None
+        assert refreshed_segment.expression_result.features_json["emotion_hint"] == "intense"
+        assert refreshed_segment.expression_result.features_json["tone_hint"] == "urgent"
+        tts_tasks = session.scalars(
+            select(Task).where(Task.job_id == job.job_id, Task.stage == PipelineStage.TTS.value)
+        ).all()
+        assert len(tts_tasks) == 1
+        assert tts_tasks[0].status == ProcessingStatus.PENDING.value
 
 
 def test_split_workspace_segment_creates_new_segment_and_queues_asr(tmp_path):
@@ -6500,6 +6608,73 @@ def test_worker_run_job_until_idle_processes_target_job(tmp_path):
         detail = get_job_detail(session, job_id)
         assert detail is not None
         assert detail.status == ProcessingStatus.DONE
+
+
+def test_worker_run_job_until_idle_pauses_at_transcript_review_for_studio_jobs(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source_video),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+
+    worker = DemoPipelineWorker(
+        settings=settings,
+        audio_extractor=FFmpegAudioExtractor(settings, storage),
+        diarizer=StubDiarizer(),
+        transcriber=StubTranscriber(),
+        transcript_corrector=StubTranscriptCorrector(),
+        translator=StubTranslator(),
+        tts_provider=StubTTSProvider(),
+    )
+    processed = worker.run_job_until_idle(job_id)
+
+    assert processed > 0
+    with session_factory() as session:
+        view = get_workspace_job_view(session, job_id, access_token=token)
+        assert view is not None
+        assert view.progress.current_stage == PipelineStage.TRANSCRIPT_CORRECT
+        assert view.progress.requires_review is True
+        pending_stages = session.scalars(
+            select(Task.stage).where(Task.job_id == job_id, Task.status == ProcessingStatus.PENDING.value)
+        ).all()
+        assert PipelineStage.TRANSLATE.value not in pending_stages
+        assert PipelineStage.VOICE_ONBOARD.value not in pending_stages
 
 
 def test_worker_run_job_stages_until_idle_stops_at_review_gate(tmp_path):

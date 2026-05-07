@@ -13,7 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from voxdubbing.application.pipeline import ensure_task
-from voxdubbing.domain.enums import AssetKind, PipelineStage, ProcessingStatus
+from voxdubbing.domain.enums import AssetKind, JobMode, PipelineStage, ProcessingStatus
 from voxdubbing.infrastructure.assemblyai import (
     AssemblyAISpeechAnalyzer,
     AssemblyAISpeechResult,
@@ -401,6 +401,9 @@ class DemoPipelineWorker:
         if self.settings.asr_provider == "fish_audio":
             return FishAudioSpeechAnalyzer(self.settings)
         return None
+
+    def _is_studio_job(self, job: Job | None) -> bool:
+        return bool(job and job.presentation_state and job.presentation_state.mode == JobMode.STUDIO.value)
 
     def _handle_audio_extract(self, session: Session, task: Task) -> None:
         run = session.get(PipelineRun, task.run_id)
@@ -1240,6 +1243,9 @@ class DemoPipelineWorker:
                 },
             }
 
+        if self._is_studio_job(job):
+            return
+
         if self.settings.tts_synthesis_mode == "dialogue":
             session.flush()
             canonical_job = load_job_with_pipeline_context(session, task.job_id)
@@ -1314,6 +1320,9 @@ class DemoPipelineWorker:
         job_id: str,
         current_task_id: str | None = None,
     ) -> None:
+        job = session.get(Job, job_id)
+        if self._is_studio_job(job):
+            return
         correction_tasks = session.scalars(
             select(Task).where(Task.job_id == job_id, Task.stage == PipelineStage.TRANSCRIPT_CORRECT.value)
         ).all()
@@ -1364,6 +1373,9 @@ class DemoPipelineWorker:
         job_id: str,
         current_task_id: str | None = None,
     ) -> None:
+        job = session.get(Job, job_id)
+        if self._is_studio_job(job):
+            return
         translation_tasks = session.scalars(
             select(Task).where(Task.job_id == job_id, Task.stage == PipelineStage.TRANSLATE.value)
         ).all()

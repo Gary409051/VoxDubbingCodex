@@ -5,7 +5,7 @@ from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from voxdubbing.application.pipeline import create_pipeline_run, ensure_task
@@ -76,10 +76,12 @@ from voxdubbing.infrastructure.models import (
     PipelineRun,
     Segment,
     SegmentAlignment,
+    SegmentExpression,
     SegmentTTS,
     SegmentTranscriptCorrection,
     SegmentTranslation,
     Speaker,
+    Task,
 )
 from voxdubbing.infrastructure.models import now_utc
 from voxdubbing.infrastructure.payments import PaymentProvider, PaymentWebhookEvent
@@ -87,6 +89,9 @@ from voxdubbing.infrastructure.rendering import probe_duration_seconds
 from voxdubbing.infrastructure.voice_onboarding import VoiceOnboarder
 from voxdubbing.infrastructure.storage import LocalObjectStorage
 from voxdubbing.infrastructure.settings import Settings
+from voxdubbing.infrastructure.canonical import build_canonical_job_understanding, load_job_with_pipeline_context
+from voxdubbing.infrastructure.enrichment import enrich_canonical_job_understanding
+from voxdubbing.infrastructure.tts import build_dialogue_tts_batches
 
 
 def _queue_voice_refresh_for_speaker(
@@ -1788,6 +1793,22 @@ def _mark_checkpoint_approved(job: Job, checkpoint: str, *, session: Session) ->
     return approved_at
 
 
+def _clear_checkpoint_approvals(job: Job, checkpoints: list[str], *, session: Session) -> None:
+    if not checkpoints:
+        return
+    presentation = _ensure_job_presentation_state(session, job)
+    metadata = dict(presentation.metadata_json or {})
+    checkpoint_state = dict(metadata.get("studio_checkpoint_state") or {})
+    changed = False
+    for checkpoint in checkpoints:
+        if checkpoint in checkpoint_state:
+            checkpoint_state.pop(checkpoint, None)
+            changed = True
+    if changed:
+        metadata["studio_checkpoint_state"] = checkpoint_state
+        presentation.metadata_json = metadata
+
+
 def update_workspace_job_settings(
     session: Session,
     job_id: str,
@@ -1902,11 +1923,23 @@ def approve_workspace_transcript_review(
     job = session.scalar(
         select(Job)
         .where(Job.job_id == job_id)
-        .options(selectinload(Job.presentation_state))
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.segments).selectinload(Segment.asr_result),
+            selectinload(Job.segments).selectinload(Segment.transcript_correction_result),
+            selectinload(Job.segments).selectinload(Segment.translation_result),
+            selectinload(Job.segments).selectinload(Segment.tts_result),
+            selectinload(Job.segments).selectinload(Segment.alignment_result),
+        )
     )
     if job is None:
         return None
 
+    _apply_transcript_review_drafts(session, job)
+    if _job_uses_studio_checkpoint_orchestration(job):
+        _clear_checkpoint_approvals(job, ["translation", "voice"], session=session)
+        _invalidate_studio_job_from_stage(session, job, start_stage="translation")
+        _queue_studio_translation_review_handoff(session, job)
     approved_at = _mark_checkpoint_approved(job, "transcription", session=session)
     session.commit()
     return TranscriptReviewApproveResponse.model_validate(
@@ -2008,11 +2041,21 @@ def approve_workspace_translation_review(
     job = session.scalar(
         select(Job)
         .where(Job.job_id == job_id)
-        .options(selectinload(Job.presentation_state))
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.segments).selectinload(Segment.translation_result),
+            selectinload(Job.segments).selectinload(Segment.tts_result),
+            selectinload(Job.segments).selectinload(Segment.alignment_result),
+        )
     )
     if job is None:
         return None
 
+    _apply_translation_review_drafts(session, job)
+    if _job_uses_studio_checkpoint_orchestration(job):
+        _clear_checkpoint_approvals(job, ["voice"], session=session)
+        _invalidate_studio_job_from_stage(session, job, start_stage="tts")
+        _queue_studio_voice_review_handoff(session, job)
     approved_at = _mark_checkpoint_approved(job, "translation", session=session)
     session.commit()
     return TranslationReviewApproveResponse.model_validate(
@@ -2158,15 +2201,27 @@ def save_workspace_voice_review(
 def approve_workspace_voice_review(
     session: Session,
     job_id: str,
+    *,
+    settings: Settings | None = None,
 ) -> VoiceReviewApproveResponse | None:
     job = session.scalar(
         select(Job)
         .where(Job.job_id == job_id)
-        .options(selectinload(Job.presentation_state))
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.speakers),
+            selectinload(Job.segments).selectinload(Segment.expression_result),
+            selectinload(Job.segments).selectinload(Segment.tts_result),
+            selectinload(Job.segments).selectinload(Segment.alignment_result),
+        )
     )
     if job is None:
         return None
 
+    _apply_voice_review_drafts(session, job)
+    if _job_uses_studio_checkpoint_orchestration(job):
+        _invalidate_studio_job_from_stage(session, job, start_stage="tts")
+        _queue_studio_tts_review_handoff(session, job, settings=settings)
     approved_at = _mark_checkpoint_approved(job, "voice", session=session)
     session.commit()
     return VoiceReviewApproveResponse.model_validate(
@@ -2949,6 +3004,166 @@ def _apply_workbench_text_overrides(session: Session, segment: Segment, draft: S
                 model_name="workbench-override",
             )
         )
+
+
+def _job_uses_studio_checkpoint_orchestration(job: Job) -> bool:
+    return bool(job.presentation_state and job.presentation_state.mode == JobMode.STUDIO.value)
+
+
+def _apply_transcript_review_drafts(session: Session, job: Job) -> None:
+    for segment in job.segments:
+        review_payload = dict(_segment_studio_review(segment).get("transcription") or {})
+        draft_text = str(review_payload.get("draft_text") or "").strip()
+        if not draft_text:
+            continue
+        session.merge(
+            SegmentTranscriptCorrection(
+                segment_id=segment.segment_id,
+                corrected_text=draft_text,
+                notes_json={
+                    "provider": "studio-review",
+                    "updated_at": review_payload.get("updated_at"),
+                },
+                model_name="studio-review",
+            )
+        )
+
+
+def _apply_translation_review_drafts(session: Session, job: Job) -> None:
+    for segment in job.segments:
+        review_payload = dict(_segment_studio_review(segment).get("translation") or {})
+        draft_text = str(review_payload.get("draft_text") or "").strip()
+        if not draft_text:
+            continue
+        session.merge(
+            SegmentTranslation(
+                segment_id=segment.segment_id,
+                translated_text=draft_text,
+                notes_json={
+                    "provider": "studio-review",
+                    "updated_at": review_payload.get("updated_at"),
+                },
+                model_name="studio-review",
+            )
+        )
+
+
+def _apply_voice_review_drafts(session: Session, job: Job) -> None:
+    speakers_by_id = {speaker.speaker_id: speaker for speaker in job.speakers}
+    for segment in job.segments:
+        review_payload = dict(_segment_studio_review(segment).get("voice") or {})
+        draft_expression_summary = dict(review_payload.get("draft_expression_summary") or {})
+        if draft_expression_summary:
+            current_features = (
+                dict(segment.expression_result.features_json or {})
+                if segment.expression_result is not None
+                else {}
+            )
+            session.merge(
+                SegmentExpression(
+                    segment_id=segment.segment_id,
+                    features_json={**current_features, **draft_expression_summary},
+                    model_name="studio-review",
+                )
+            )
+        draft_voice_assignment = dict(review_payload.get("draft_voice_assignment") or {})
+        if draft_voice_assignment and segment.speaker_id in speakers_by_id:
+            speaker = speakers_by_id[segment.speaker_id]
+            speaker.metadata_json = {
+                **speaker.metadata_json,
+                "voice_assignment": draft_voice_assignment,
+            }
+
+
+def _invalidate_studio_job_from_stage(session: Session, job: Job, *, start_stage: str) -> None:
+    for segment in job.segments:
+        _invalidate_segment_outputs_for_stage(session, job_id=job.job_id, segment=segment, start_stage=start_stage)
+    _invalidate_job_preview_outputs(session, job)
+    _invalidate_job_dialogue_outputs(session, job)
+    if job.presentation_state is not None:
+        job.presentation_state.preview_status = PreviewStatus.PENDING.value
+
+
+def _stage_has_active_tasks(session: Session, job_id: str, stage: PipelineStage) -> bool:
+    active_count = session.scalar(
+        select(func.count(Task.task_id)).where(
+            Task.job_id == job_id,
+            Task.stage == stage.value,
+            Task.status.in_([ProcessingStatus.PENDING.value, ProcessingStatus.PROCESSING.value]),
+        )
+    ) or 0
+    return active_count > 0
+
+
+def _queue_studio_translation_review_handoff(session: Session, job: Job) -> None:
+    if _stage_has_active_tasks(session, job.job_id, PipelineStage.TRANSLATE):
+        return
+    run = create_pipeline_run(session, job)
+    ensure_task(session, run, PipelineStage.TRANSLATE, payload={"scope": "full_conversation"})
+
+
+def _queue_studio_voice_review_handoff(session: Session, job: Job) -> None:
+    if _stage_has_active_tasks(session, job.job_id, PipelineStage.VOICE_ONBOARD):
+        return
+    run = create_pipeline_run(session, job)
+    ensure_task(session, run, PipelineStage.VOICE_ONBOARD)
+
+
+def _queue_studio_tts_review_handoff(
+    session: Session,
+    job: Job,
+    *,
+    settings: Settings | None = None,
+) -> None:
+    if _stage_has_active_tasks(session, job.job_id, PipelineStage.TTS):
+        return
+    resolved_settings = settings
+    run = create_pipeline_run(session, job)
+    if resolved_settings is not None and resolved_settings.tts_synthesis_mode == "dialogue":
+        canonical_job = load_job_with_pipeline_context(session, job.job_id)
+        if canonical_job is not None:
+            enriched = enrich_canonical_job_understanding(build_canonical_job_understanding(canonical_job))
+            dialogue_batches = build_dialogue_tts_batches(enriched, settings=resolved_settings)
+            if dialogue_batches:
+                covered_segment_ids = {
+                    segment_id
+                    for batch in dialogue_batches
+                    for segment_id in batch.segment_ids
+                }
+                for batch in dialogue_batches:
+                    for segment in job.segments:
+                        if segment.segment_id not in set(batch.segment_ids):
+                            continue
+                        segment.metadata_json = {
+                            **segment.metadata_json,
+                            "tts_dialogue_window": {
+                                "window_id": batch.window_id,
+                                "anchor_segment_id": batch.anchor_segment_id,
+                                "segment_ids": batch.segment_ids,
+                                "start_seconds": batch.start_seconds,
+                                "end_seconds": batch.end_seconds,
+                            },
+                        }
+                    ensure_task(
+                        session,
+                        run,
+                        PipelineStage.TTS,
+                        segment_id=batch.anchor_segment_id,
+                        payload={
+                            "tts_mode": "dialogue",
+                            "window_id": batch.window_id,
+                            "segment_ids": batch.segment_ids,
+                            "start_seconds": batch.start_seconds,
+                            "end_seconds": batch.end_seconds,
+                        },
+                    )
+                for segment in job.segments:
+                    if segment.segment_id in covered_segment_ids:
+                        continue
+                    ensure_task(session, run, PipelineStage.TTS, segment_id=segment.segment_id)
+                return
+    for segment in job.segments:
+        ensure_task(session, run, PipelineStage.TTS, segment_id=segment.segment_id)
 
 
 def _invalidate_segment_outputs_for_stage(

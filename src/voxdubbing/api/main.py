@@ -375,7 +375,7 @@ def approve_workspace_voice_review_endpoint(
 ) -> VoiceReviewApproveResponse:
     with SessionLocal() as session:
         _require_workspace_job_access(session, job_id, access_token)
-        response = approve_workspace_voice_review(session, job_id)
+        response = approve_workspace_voice_review(session, job_id, settings=settings)
         if response is None:
             raise HTTPException(status_code=404, detail="Voice review not found")
         return response
