@@ -797,6 +797,102 @@ audio {
   flex-wrap: wrap;
 }
 
+.studio-waveform-card {
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.studio-waveform-stage {
+  display: grid;
+  gap: 12px;
+}
+
+.studio-waveform-bars {
+  position: relative;
+  display: flex;
+  align-items: end;
+  gap: 2px;
+  height: 120px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+
+.studio-waveform-empty {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: center;
+  min-height: 96px;
+}
+
+.studio-wave-bar {
+  flex: 1 1 auto;
+  min-width: 2px;
+  background: #8f9ab0;
+  border-radius: 999px 999px 0 0;
+}
+
+.studio-waveform-overlay {
+  display: grid;
+  gap: 10px;
+}
+
+.studio-waveform-lane {
+  display: grid;
+  gap: 6px;
+}
+
+.studio-waveform-lane-label {
+  color: var(--text-muted);
+  font-size: 12px;
+  text-transform: uppercase;
+}
+
+.studio-waveform-lane-track {
+  position: relative;
+  min-height: 32px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(237, 243, 255, 0.04), rgba(237, 243, 255, 0.02));
+  overflow: hidden;
+}
+
+.studio-waveform-lane-chip {
+  position: absolute;
+  top: 5px;
+  bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  color: #06101c;
+  font-size: 12px;
+  font-weight: 700;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.studio-waveform-lane-chip.segment {
+  cursor: pointer;
+}
+
+.studio-waveform-lane-chip.segment.selected {
+  outline: 2px solid rgba(237, 243, 255, 0.75);
+  outline-offset: -2px;
+}
+
+.studio-waveform-range-controls {
+  justify-content: flex-start;
+}
+
 .waveform-placeholder {
   min-height: 92px;
   border: 1px solid rgba(108, 141, 255, 0.22);
@@ -825,6 +921,13 @@ audio {
   border-color: rgba(77, 212, 170, 0.24);
 }
 
+.wave-bar {
+  flex: 1 1 auto;
+  min-width: 2px;
+  background: #8f9ab0;
+  border-radius: 999px 999px 0 0;
+}
+
 .studio-body {
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr) 260px;
@@ -842,6 +945,66 @@ audio {
 
 .studio-main {
   min-width: 0;
+}
+
+.step-one-layout {
+  display: grid;
+  grid-template-columns: minmax(260px, 0.9fr) minmax(0, 1.2fr);
+  gap: 18px;
+}
+
+.step-one-speaker-list,
+.step-one-segment-list {
+  display: grid;
+  gap: 10px;
+}
+
+.studio-speaker-row,
+.studio-segment-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  text-align: left;
+}
+
+.studio-speaker-row.selected,
+.studio-segment-row.selected {
+  border-color: rgba(108, 141, 255, 0.4);
+  background: rgba(108, 141, 255, 0.12);
+}
+
+.speaker-chip {
+  display: inline-flex;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+}
+
+.studio-speaker-row-copy,
+.studio-segment-row-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.step-one-editor {
+  gap: 18px;
+}
+
+.step-one-form-grid {
+  display: grid;
+  gap: 16px;
+}
+
+.step-one-notes textarea {
+  min-height: 110px;
 }
 
 .studio-step {
@@ -981,13 +1144,6 @@ audio {
   border-radius: 4px;
   opacity: 0.75;
   border: 1px solid rgba(15, 23, 42, 0.12);
-}
-
-.wave-bar {
-  flex: 1 1 auto;
-  min-width: 2px;
-  background: #8f9ab0;
-  border-radius: 999px 999px 0 0;
 }
 
 .speaker-card-list,
@@ -1225,6 +1381,10 @@ audio {
   .pricing-pack-grid,
   .faq-grid,
   .overview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .step-one-layout {
     grid-template-columns: 1fr;
   }
 

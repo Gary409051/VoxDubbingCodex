@@ -29,8 +29,19 @@ import {
   updateWorkspaceSegmentWorkbench,
   uploadVoiceSampleToWorkspaceSpeaker,
 } from "../api/client";
+import { StepOneContextRail } from "../components/studio/StepOneContextRail";
+import { StepOneReviewPanel } from "../components/studio/StepOneReviewPanel";
 import { StudioWorkspaceShell } from "../components/studio/StudioWorkspaceShell";
 import { useI18n } from "../i18n/I18nProvider";
+import {
+  addSpeakerDraft,
+  buildStepOneDraft,
+  mergeSpeakerForward,
+  moveSegmentBoundary,
+  removeSpeakerAndReassignSegments,
+  type StepOneDraft,
+} from "../lib/studioStepOne";
+import { deriveStudioCurrentStep } from "../lib/studioWorkflow";
 import type {
   CreditPackCheckoutView,
   CreditPackView,
@@ -213,6 +224,34 @@ function isTypingTarget(target: EventTarget | null) {
   );
 }
 
+function buildStepOneReviewPayload(draft: StepOneDraft): DiarizationReviewUpdate {
+  return {
+    expected_speaker_count: draft.expectedSpeakerCount,
+    user_confirmed: false,
+    speaker_hints: draft.speakers.map((speaker) => {
+      const sampleSegment = draft.segments.find((segment) => segment.speaker_id === speaker.speaker_id);
+      return {
+        speaker_ref: speaker.speaker_id,
+        label: speaker.label,
+        voice_type_hint: null,
+        sample_region: {
+          start_seconds: sampleSegment?.start_seconds ?? 0,
+          end_seconds: sampleSegment?.end_seconds ?? 0,
+        },
+      };
+    }),
+    boundary_hints: draft.segments.map((segment) => ({
+      segment_id: segment.segment_id,
+      speaker_id: segment.speaker_id,
+      start_seconds: segment.start_seconds,
+      end_seconds: segment.end_seconds,
+      overlap: segment.overlap,
+    })),
+    optional_tags: {},
+    notes: draft.notes,
+  };
+}
+
 export function JobWorkspacePage() {
   const { t } = useI18n();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -221,6 +260,11 @@ export function JobWorkspacePage() {
   const [detail, setDetail] = useState<JobDetail | null>(null);
   const [diarizationPreview, setDiarizationPreview] = useState<DiarizationPreview | null>(null);
   const [diarizationReview, setDiarizationReview] = useState<DiarizationReviewUpdate | null>(null);
+  const [stepOneDraft, setStepOneDraft] = useState<StepOneDraft | null>(null);
+  const [stepOneSaving, setStepOneSaving] = useState(false);
+  const [playbackRange, setPlaybackRange] = useState({ start: 0, end: 0 });
+  const [selectedStepOneSpeakerId, setSelectedStepOneSpeakerId] = useState<string | null>(null);
+  const [selectedStepOneSegmentId, setSelectedStepOneSegmentId] = useState<string | null>(null);
   const [jobSettings, setJobSettings] = useState<WorkspaceJobSettings | null>(null);
   const [workbench, setWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [wallet, setWallet] = useState<CreditWalletView | null>(null);
@@ -404,7 +448,18 @@ export function JobWorkspacePage() {
     let cancelled = false;
     const loadTabData = async () => {
       try {
-        if (activeTab === "overview" || activeTab === "preview") {
+        if (activeTab === "overview" && job?.mode === "studio") {
+          const [nextDetail, nextPreview, nextReview] = await Promise.all([
+            getWorkspaceJobDetail(jobId, accessToken),
+            getWorkspaceDiarizationPreview(jobId, accessToken),
+            getWorkspaceDiarizationReview(jobId, accessToken),
+          ]);
+          if (!cancelled) {
+            setDetail(nextDetail);
+            setDiarizationPreview(nextPreview);
+            setDiarizationReview(nextReview);
+          }
+        } else if (activeTab === "overview" || activeTab === "preview") {
           const nextDetail = await getWorkspaceJobDetail(jobId, accessToken);
           if (!cancelled) {
             setDetail(nextDetail);
@@ -443,7 +498,7 @@ export function JobWorkspacePage() {
     return () => {
       cancelled = true;
     };
-  }, [accessToken, activeTab, jobId, searchParams]);
+  }, [accessToken, activeTab, job?.mode, jobId, searchParams]);
 
   useEffect(() => {
     let cancelled = false;
@@ -471,6 +526,46 @@ export function JobWorkspacePage() {
     };
   }, [accessToken, activeTab, jobId, selectedWorkbenchSegmentId]);
 
+  useEffect(() => {
+    if (!diarizationPreview || job?.mode !== "studio") {
+      return;
+    }
+
+    const nextDraft = buildStepOneDraft(diarizationPreview);
+    setStepOneDraft(nextDraft);
+    setSelectedStepOneSpeakerId((current) => current ?? nextDraft.speakers[0]?.speaker_id ?? null);
+    setSelectedStepOneSegmentId((current) => current ?? nextDraft.segments[0]?.segment_id ?? null);
+    setPlaybackRange({
+      start: nextDraft.segments[0]?.start_seconds ?? 0,
+      end: nextDraft.segments[0]?.end_seconds ?? Math.min(15, nextDraft.durationSeconds),
+    });
+  }, [diarizationPreview, job?.mode]);
+
+  useEffect(() => {
+    if (!job || !stepOneDraft?.isDirty || job.mode !== "studio") {
+      return;
+    }
+
+    const timeoutId = window.setTimeout(async () => {
+      setStepOneSaving(true);
+      try {
+        const updated = await updateWorkspaceDiarizationReview(
+          job.job_id,
+          buildStepOneReviewPayload(stepOneDraft),
+          job.access_token ?? undefined,
+        );
+        setDiarizationReview(updated);
+        setStepOneDraft((current) => (current ? { ...current, isDirty: false } : current));
+      } catch (saveError) {
+        setError(saveError instanceof Error ? saveError.message : "Failed to autosave Step 1 draft.");
+      } finally {
+        setStepOneSaving(false);
+      }
+    }, 500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [job, stepOneDraft]);
+
   const expiryLabel = useMemo(() => {
     if (!job?.expires_at) return "—";
     return new Date(job.expires_at).toLocaleString();
@@ -480,6 +575,84 @@ export function JobWorkspacePage() {
     const next = new URLSearchParams(searchParams);
     next.set("tab", tab);
     setSearchParams(next);
+  }
+
+  function updateStepOneDraft(updater: (current: StepOneDraft) => StepOneDraft) {
+    setStepOneDraft((current) => (current ? updater(current) : current));
+  }
+
+  function handleAddStepOneSpeaker() {
+    updateStepOneDraft((current) => {
+      const nextIndex = current.speakers.length + 1;
+      return addSpeakerDraft(current, {
+        speaker_id: `speaker-draft-${nextIndex}`,
+        label: `Speaker ${nextIndex}`,
+        color: "#93adff",
+        segment_count: 0,
+        total_duration_seconds: 0,
+        metadata: { draft: true },
+      });
+    });
+  }
+
+  function handleDeleteStepOneSpeaker(speakerId: string) {
+    updateStepOneDraft((current) => removeSpeakerAndReassignSegments(current, speakerId));
+  }
+
+  function handleMergeStepOneSpeaker(speakerId: string) {
+    updateStepOneDraft((current) => mergeSpeakerForward(current, speakerId));
+  }
+
+  function handleStepOneRangeChange(nextRange: { start: number; end: number }) {
+    setPlaybackRange(nextRange);
+    if (!selectedStepOneSegmentId) {
+      return;
+    }
+    updateStepOneDraft((current) => {
+      const withStart = moveSegmentBoundary(current, selectedStepOneSegmentId, "start", nextRange.start);
+      return moveSegmentBoundary(withStart, selectedStepOneSegmentId, "end", nextRange.end);
+    });
+  }
+
+  async function handleSaveStepOneDraft() {
+    if (!job || !stepOneDraft) return;
+    setStepOneSaving(true);
+    try {
+      const updated = await updateWorkspaceDiarizationReview(
+        job.job_id,
+        buildStepOneReviewPayload(stepOneDraft),
+        job.access_token ?? undefined,
+      );
+      setDiarizationReview(updated);
+      setStepOneDraft((current) => (current ? { ...current, isDirty: false } : current));
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Failed to save Step 1 draft.");
+    } finally {
+      setStepOneSaving(false);
+    }
+  }
+
+  async function handleApproveStepOne() {
+    if (!job || !stepOneDraft) return;
+    setStepOneSaving(true);
+    try {
+      const updated = await updateWorkspaceDiarizationReview(
+        job.job_id,
+        {
+          ...buildStepOneReviewPayload(stepOneDraft),
+          user_confirmed: true,
+        },
+        job.access_token ?? undefined,
+      );
+      setDiarizationReview(updated);
+      setStepOneDraft((current) => (current ? { ...current, isDirty: false } : current));
+      const refreshedJob = await getWorkspaceJob(job.job_id, job.access_token ?? undefined);
+      setJob(refreshedJob);
+    } catch (approveError) {
+      setError(approveError instanceof Error ? approveError.message : "Failed to approve Step 1.");
+    } finally {
+      setStepOneSaving(false);
+    }
   }
 
   function selectQueueSegment(segmentId: string, tabOverride?: "script" | "workbench") {
@@ -1136,8 +1309,56 @@ export function JobWorkspacePage() {
   }
 
   const showStudioShell = job.mode === "studio";
+  const currentStudioStep = showStudioShell ? deriveStudioCurrentStep(job) : null;
   const showTtsPlayer =
     activeTab === "preview" || activeTab === "workbench" || selectedWorkbenchSegmentId !== null;
+  const selectedStepOneSpeaker =
+    stepOneDraft?.speakers.find((speaker) => speaker.speaker_id === selectedStepOneSpeakerId) ?? null;
+  const selectedStepOneSegment =
+    stepOneDraft?.segments.find((segment) => segment.segment_id === selectedStepOneSegmentId) ?? null;
+  const stepOneWaveform = showStudioShell && stepOneDraft && diarizationPreview
+    ? {
+        durationSeconds: stepOneDraft.durationSeconds,
+        points: diarizationPreview.waveform.points,
+        range: playbackRange,
+        onRangeChange: handleStepOneRangeChange,
+        speakerLanes: stepOneDraft.speakers.map((speaker) => {
+          const ownedSegments = stepOneDraft.segments.filter((segment) => segment.speaker_id === speaker.speaker_id);
+          if (ownedSegments.length === 0) {
+            return {
+              id: speaker.speaker_id,
+              left: 0,
+              width: 6,
+              color: speaker.color,
+              label: speaker.label,
+            };
+          }
+          const firstStart = Math.min(...ownedSegments.map((segment) => segment.start_seconds));
+          const lastEnd = Math.max(...ownedSegments.map((segment) => segment.end_seconds));
+          return {
+            id: speaker.speaker_id,
+            left: stepOneDraft.durationSeconds > 0 ? (firstStart / stepOneDraft.durationSeconds) * 100 : 0,
+            width:
+              stepOneDraft.durationSeconds > 0
+                ? Math.max(3, ((lastEnd - firstStart) / stepOneDraft.durationSeconds) * 100)
+                : 3,
+            color: speaker.color,
+            label: speaker.label,
+          };
+        }),
+        segmentLanes: stepOneDraft.segments.map((segment) => ({
+          id: segment.segment_id,
+          left: stepOneDraft.durationSeconds > 0 ? (segment.start_seconds / stepOneDraft.durationSeconds) * 100 : 0,
+          width:
+            stepOneDraft.durationSeconds > 0
+              ? Math.max(3, ((segment.end_seconds - segment.start_seconds) / stepOneDraft.durationSeconds) * 100)
+              : 3,
+          color: segment.color,
+          label: segment.speaker_label,
+          selected: segment.segment_id === selectedStepOneSegmentId,
+        })),
+      }
+    : undefined;
 
   const workspaceTabs = (
     <div className="workspace-tabs">
@@ -1194,6 +1415,33 @@ export function JobWorkspacePage() {
         <div className={`panel stack${showStudioShell ? " workspace-main-panel" : ""}`}>
           {activeTab === "overview" ? (
             showStudioShell ? (
+              currentStudioStep === "diarization" && stepOneDraft ? (
+                <StepOneReviewPanel
+                  draft={stepOneDraft}
+                  selectedSpeakerId={selectedStepOneSpeakerId}
+                  selectedSegmentId={selectedStepOneSegmentId}
+                  onSelectSpeaker={setSelectedStepOneSpeakerId}
+                  onSelectSegment={(segmentId) => {
+                    setSelectedStepOneSegmentId(segmentId);
+                    const segment = stepOneDraft.segments.find((item) => item.segment_id === segmentId);
+                    if (segment) {
+                      setPlaybackRange({
+                        start: segment.start_seconds,
+                        end: segment.end_seconds,
+                      });
+                    }
+                  }}
+                  onAddSpeaker={handleAddStepOneSpeaker}
+                  onDeleteSpeaker={handleDeleteStepOneSpeaker}
+                  onMergeSpeaker={handleMergeStepOneSpeaker}
+                  onExpectedSpeakerCountChange={(value) =>
+                    updateStepOneDraft((current) => ({ ...current, expectedSpeakerCount: value, isDirty: true }))
+                  }
+                  onNotesChange={(value) =>
+                    updateStepOneDraft((current) => ({ ...current, notes: value, isDirty: true }))
+                  }
+                />
+              ) : (
               <>
                 <div className="section-heading">
                   <div>
@@ -1323,6 +1571,7 @@ export function JobWorkspacePage() {
                   </div>
                 </div>
               </>
+              )
             ) : (
               <>
                 <h2>{t("workspaceOverview")}</h2>
@@ -2733,7 +2982,37 @@ export function JobWorkspacePage() {
   }
 
   return (
-    <StudioWorkspaceShell job={job} showTtsPlayer={showTtsPlayer} t={t}>
+    <StudioWorkspaceShell
+      job={job}
+      showTtsPlayer={showTtsPlayer}
+      t={t}
+      originalWaveform={stepOneWaveform}
+      contextRail={
+        currentStudioStep === "diarization" && stepOneDraft ? (
+          <StepOneContextRail
+            draft={stepOneDraft}
+            selectedSpeakerId={selectedStepOneSpeakerId}
+            selectedSegmentId={selectedStepOneSegmentId}
+          />
+        ) : undefined
+      }
+      actionBar={
+        currentStudioStep === "diarization"
+          ? {
+              saveDisabled: !stepOneDraft || stepOneSaving,
+              approveDisabled: !stepOneDraft || stepOneSaving,
+              saveLabel: stepOneSaving ? t("working") : t("studioSaveDraft"),
+              approveLabel: stepOneSaving ? t("working") : t("studioApproveContinue"),
+              onSave: () => {
+                void handleSaveStepOneDraft();
+              },
+              onApprove: () => {
+                void handleApproveStepOne();
+              },
+            }
+          : undefined
+      }
+    >
       {workspaceBody}
     </StudioWorkspaceShell>
   );

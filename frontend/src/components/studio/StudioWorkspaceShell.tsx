@@ -13,20 +13,47 @@ type Props = {
   children: ReactNode;
   showTtsPlayer: boolean;
   t: (key: TranslationKey) => string;
+  contextRail?: ReactNode;
+  originalWaveform?: {
+    durationSeconds: number;
+    points: number[];
+    range: { start: number; end: number };
+    onRangeChange: (next: { start: number; end: number }) => void;
+    speakerLanes: Array<{ id: string; left: number; width: number; color: string; label: string }>;
+    segmentLanes: Array<{ id: string; left: number; width: number; color: string; label: string; selected?: boolean }>;
+  };
+  actionBar?: {
+    backLabel?: string;
+    saveLabel?: string;
+    approveLabel?: string;
+    saveDisabled?: boolean;
+    approveDisabled?: boolean;
+    onBack?: () => void;
+    onSave?: () => void;
+    onApprove?: () => void;
+  };
 };
 
-export function StudioWorkspaceShell({ job, children, showTtsPlayer, t }: Props) {
+export function StudioWorkspaceShell({
+  job,
+  children,
+  showTtsPlayer,
+  t,
+  contextRail,
+  originalWaveform,
+  actionBar,
+}: Props) {
   const currentStep = deriveStudioCurrentStep(job);
 
   return (
     <section className="studio-shell-v2">
-      <StudioMediaDeck showTtsPlayer={showTtsPlayer} t={t} />
+      <StudioMediaDeck showTtsPlayer={showTtsPlayer} t={t} originalWaveform={originalWaveform} />
       <div className="studio-body">
         <StudioStepRail currentStep={currentStep} job={job} t={t} />
         <div className="studio-main">{children}</div>
-        <StudioContextRail job={job} t={t} />
+        <StudioContextRail job={job} t={t}>{contextRail}</StudioContextRail>
       </div>
-      <StudioActionBar t={t} />
+      <StudioActionBar t={t} {...actionBar} />
     </section>
   );
 }

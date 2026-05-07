@@ -163,6 +163,55 @@ const baseJobDetail = {
   tasks: [],
 };
 
+const baseDiarizationPreview = {
+  job_id: "job-1",
+  origin: "pipeline",
+  source_audio_uri: "/audio.wav",
+  duration_seconds: 30,
+  waveform: { bucket_count: 4, duration_seconds: 30, points: [0.1, 0.5, 0.3, 0.4] },
+  speakers: [
+    { speaker_id: "spk-1", label: "Speaker 1", color: "#ff6b6b", segment_count: 1, total_duration_seconds: 8, metadata: {} },
+    { speaker_id: "spk-2", label: "Speaker 2", color: "#4dabf7", segment_count: 1, total_duration_seconds: 7, metadata: {} },
+  ],
+  segments: [
+    {
+      segment_id: "seg-1",
+      speaker_id: "spk-1",
+      speaker_label: "Speaker 1",
+      start_seconds: 0,
+      end_seconds: 8,
+      duration_seconds: 8,
+      overlap: false,
+      color: "#ff6b6b",
+      metadata: {},
+    },
+    {
+      segment_id: "seg-2",
+      speaker_id: "spk-2",
+      speaker_label: "Speaker 2",
+      start_seconds: 8,
+      end_seconds: 15,
+      duration_seconds: 7,
+      overlap: false,
+      color: "#4dabf7",
+      metadata: {},
+    },
+  ],
+  review: {
+    expected_speaker_count: 2,
+    user_confirmed: false,
+    speaker_hints: [],
+    boundary_hints: [],
+    optional_tags: {},
+    notes: "",
+  },
+  summary: {
+    speaker_count: 2,
+    segment_count: 2,
+    overlap_segment_count: 0,
+  },
+};
+
 describe("JobWorkspacePage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -171,6 +220,8 @@ describe("JobWorkspacePage", () => {
 
     getWorkspaceJobMock.mockResolvedValue(baseJob);
     getWorkspaceJobDetailMock.mockResolvedValue(baseJobDetail);
+    getWorkspaceDiarizationPreviewMock.mockResolvedValue(baseDiarizationPreview);
+    getWorkspaceDiarizationReviewMock.mockResolvedValue(baseDiarizationPreview.review);
 
     listCreditPacksMock.mockResolvedValue([]);
     getCreditWalletMock.mockResolvedValue(null);
@@ -185,6 +236,8 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByText(/step 1/i)).toBeInTheDocument();
     expect(screen.getByText(/diarization and segmentation/i)).toBeInTheDocument();
     expect(screen.getByText(/original audio/i)).toBeInTheDocument();
+    expect(await screen.findByText(/review speakers first, then tighten segment boundaries/i)).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: /merge with next speaker/i })).toBeInTheDocument();
   });
 
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
