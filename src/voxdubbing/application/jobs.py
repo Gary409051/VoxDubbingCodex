@@ -21,6 +21,7 @@ from voxdubbing.domain.contracts import (
     CreditPackView,
     CreditWalletTopUpRequest,
     CreditWalletView,
+    DiarizationReviewUpdate,
     JobCreateRequest,
     SegmentEditResponse,
     SegmentWorkbenchApplyResponse,
@@ -1834,6 +1835,48 @@ def update_workspace_job_settings(
     )
 
 
+def approve_workspace_diarization_review(session: Session, job_id: str) -> DiarizationReviewUpdate | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.segments).selectinload(Segment.asr_result),
+            selectinload(Job.segments).selectinload(Segment.expression_result),
+            selectinload(Job.segments).selectinload(Segment.transcript_correction_result),
+            selectinload(Job.segments).selectinload(Segment.translation_result),
+            selectinload(Job.segments).selectinload(Segment.tts_result),
+            selectinload(Job.segments).selectinload(Segment.alignment_result),
+        )
+    )
+    if job is None:
+        return None
+
+    if _job_uses_studio_checkpoint_orchestration(job):
+        _clear_checkpoint_approvals(job, ["transcription", "translation", "voice"], session=session)
+        _invalidate_studio_job_from_stage(session, job, start_stage="asr")
+        _clear_pending_tasks_for_stages(
+            session,
+            job.job_id,
+            {
+                PipelineStage.SEGMENT_OPTIMIZE,
+                PipelineStage.CANONICAL_RECONCILE,
+                PipelineStage.ASR,
+                PipelineStage.EXPRESSION_ANALYZE,
+                PipelineStage.TRANSCRIPT_CORRECT,
+                PipelineStage.TRANSLATE,
+                PipelineStage.VOICE_ONBOARD,
+                PipelineStage.TTS,
+                PipelineStage.ALIGN,
+                PipelineStage.MIX,
+                PipelineStage.RENDER,
+            },
+        )
+        _queue_studio_speaker_review_handoff(session, job)
+    session.commit()
+    return DiarizationReviewUpdate.model_validate({"user_confirmed": True})
+
+
 def get_workspace_transcript_review(session: Session, job_id: str) -> TranscriptReviewView | None:
     job = session.scalar(
         select(Job)
@@ -3093,6 +3136,27 @@ def _stage_has_active_tasks(session: Session, job_id: str, stage: PipelineStage)
         )
     ) or 0
     return active_count > 0
+
+
+def _clear_pending_tasks_for_stages(session: Session, job_id: str, stages: set[PipelineStage]) -> None:
+    if not stages:
+        return
+    stage_values = [stage.value for stage in stages]
+    for task in session.scalars(
+        select(Task).where(
+            Task.job_id == job_id,
+            Task.status == ProcessingStatus.PENDING.value,
+            Task.stage.in_(stage_values),
+        )
+    ).all():
+        session.delete(task)
+
+
+def _queue_studio_speaker_review_handoff(session: Session, job: Job) -> None:
+    if _stage_has_active_tasks(session, job.job_id, PipelineStage.SPEAKER_REFINE):
+        return
+    run = create_pipeline_run(session, job)
+    ensure_task(session, run, PipelineStage.SPEAKER_REFINE, payload={"trigger": "user_review", "revisit": True})
 
 
 def _queue_studio_translation_review_handoff(session: Session, job: Job) -> None:

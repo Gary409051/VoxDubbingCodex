@@ -20,6 +20,7 @@ from voxdubbing.application.jobs import (
     apply_saved_voice_to_workspace_speaker,
     apply_workspace_payment_event,
     apply_workspace_segment_to_final_mix,
+    approve_workspace_diarization_review,
     complete_workspace_job_checkout,
     complete_credit_pack_checkout,
     create_job,
@@ -471,7 +472,13 @@ def update_workspace_diarization_review_endpoint(
                 },
             )
         )
-        session.commit()
+        session.flush()
+        if review.user_confirmed:
+            response = approve_workspace_diarization_review(session, job_id)
+            if response is None:
+                raise HTTPException(status_code=404, detail="Job not found")
+        else:
+            session.commit()
         return review
 
 
