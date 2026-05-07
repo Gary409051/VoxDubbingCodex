@@ -26,6 +26,43 @@ The product should feel:
 7. Make premium features feel optional and justified
 8. Design every user-facing surface for multilingual UI from the start
 
+## 2.1 Visual Product Direction
+
+Approved visual direction:
+
+- studio-grade operational product
+- quiet, precise, multilingual-first
+- more like a professional localization desk than a creator toy
+
+Design theme:
+
+- VoxDubbing should feel like a professional localization studio with a fast front door and a calm finishing room
+
+This means:
+
+- stronger information hierarchy
+- fewer generic equal-weight cards
+- clearer next actions
+- calmer navigation
+- denser but more readable review surfaces
+- better visual distinction between intake, review, and finish stages
+
+Recommended visual system:
+
+- restrained neutral base
+- one strong accent color for primary action and active navigation
+- semantic success/warning/error colors used sparingly
+- multilingual-safe typography with high legibility for Latin and CJK
+- compact operational controls supported by icons, chips, and summary rails
+
+Anti-patterns to avoid:
+
+- over-carded dashboards
+- crowded top navigation with legal links competing against product actions
+- bright marketing-style composition inside work surfaces
+- weak visual distinction between passive information and decisive actions
+- dense review tools without a stable sense of location or queue context
+
 ## 3. Product Modes
 
 ### 3.1 Instant Dub
@@ -197,6 +234,14 @@ System immediately shows:
 - Estimated dubbing duration
 - Estimated cost range
 - Whether preview is included before payment
+
+Visual behavior:
+
+- job creation should feel like a studio intake desk, not a generic upload form
+- upload must be the dominant first action
+- mode choice should read as a deliberate workflow choice
+- pricing, trust, retention, and account implications should live in a clear right-hand summary rail
+- disclosure copy should be supportive and concise rather than legalistic in tone
 
 ## 6.4 Internationalization and Localization Requirements
 

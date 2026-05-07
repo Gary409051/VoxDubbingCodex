@@ -471,6 +471,8 @@ export interface AccountJobListItem {
   job_id: string;
   target_language: string;
   mode: JobMode;
+  is_anonymous: boolean;
+  access_token: string | null;
   status: ProcessingStatus;
   payment_status: "PENDING" | "PROCESSING" | "PAID" | "FAILED";
   unlock_status: "LOCKED" | "UNLOCKED";

@@ -211,6 +211,14 @@ audio {
   background: var(--surface);
 }
 
+.account-pill strong {
+  display: inline-block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .account-pill-label {
   color: var(--text-muted);
   font-size: 12px;
@@ -1242,6 +1250,16 @@ audio {
   gap: 12px;
 }
 
+.review-lineage-note {
+  margin: -4px 0 4px;
+  font-size: 0.92rem;
+  line-height: 1.5;
+}
+
+.review-lineage-note strong {
+  color: var(--text);
+}
+
 .review-refinement-banner,
 .review-refinement-context {
   gap: 12px;
@@ -1340,6 +1358,34 @@ audio {
 .studio-step-copy span {
   color: var(--text-muted);
   font-size: 13px;
+}
+
+.studio-step-trail {
+  display: inline-flex;
+  width: fit-content;
+  align-items: center;
+  padding: 3px 8px;
+  border: 1px solid rgba(237, 243, 255, 0.1);
+  border-radius: 999px;
+  background: rgba(237, 243, 255, 0.025);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.studio-step-trail.reopened {
+  border-color: rgba(240, 188, 98, 0.22);
+  color: #d9b36e;
+}
+
+.studio-step-trail.rebuilding {
+  border-color: rgba(108, 141, 255, 0.22);
+  color: #97abdf;
+}
+
+.studio-step-trail.reflected {
+  border-color: rgba(77, 212, 170, 0.22);
+  color: #72cfb0;
 }
 
 .studio-action-bar {
@@ -1665,6 +1711,18 @@ audio {
   .workspace-meta-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+
+  .studio-main {
+    order: 1;
+  }
+
+  .studio-step-rail {
+    order: 2;
+  }
+
+  .studio-context-rail {
+    order: 3;
+  }
 }
 
 @media (max-width: 960px) {
@@ -1681,6 +1739,34 @@ audio {
 
   .page-footer {
     padding: 0 16px 20px;
+  }
+
+  .topbar {
+    gap: 14px;
+    padding: 14px 16px;
+  }
+
+  .topbar-actions {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    width: 100%;
+    gap: 10px;
+  }
+
+  .locale-switcher {
+    grid-column: 1 / -1;
+    margin-right: 0;
+  }
+
+  .account-pill {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .topbar-actions > .button.secondary,
+  .topbar-actions > .topbar-link {
+    flex: 0 0 auto;
   }
 
   .workspace-meta-grid,
@@ -1719,5 +1805,32 @@ audio {
   .upload-dropzone {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar-primary {
+    gap: 14px;
+  }
+
+  .primary-nav {
+    gap: 10px;
+  }
+
+  .primary-nav a {
+    padding: 8px 10px;
+  }
+
+  .locale-switcher {
+    width: 100%;
+  }
+
+  .locale-switcher select {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .account-pill {
+    width: 100%;
   }
 }

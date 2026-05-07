@@ -670,6 +670,98 @@ describe("JobWorkspacePage", () => {
     expect(screen.queryByRole("button", { name: /approve and continue/i })).not.toBeInTheDocument();
   });
 
+  it("surfaces the latest reopened checkpoint while moving between review results and a revisited studio step", async () => {
+    const user = userEvent.setup();
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    await user.click(await screen.findByRole("button", { name: /revisit translation/i }));
+
+    expect(await screen.findByText(/reopened from review results/i)).toBeInTheDocument();
+    expect(screen.getByText(/translation review reopened/i)).toBeInTheDocument();
+    expect(screen.getByText(/results stay on the previous pass until you approve and rebuild/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /return to review results/i }));
+
+    expect(await screen.findByText(/latest reopened checkpoint/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/translation review/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/you reopened this checkpoint from review results most recently/i)).toBeInTheDocument();
+    expect(screen.getByText(/recently reopened/i)).toBeInTheDocument();
+  });
+
+  it("makes the rebuilt review pass explicitly reflect the latest approved checkpoint once review results reopen", async () => {
+    const user = userEvent.setup();
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    await user.click(await screen.findByRole("button", { name: /revisit voices/i }));
+    expect(await screen.findByText(/voice and tts review reopened/i)).toBeInTheDocument();
+
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview-refreshed.mp4",
+        is_watermarked: true,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce({
+      ...baseJobDetail,
+      preview_uri: "/preview-refreshed.mp4",
+      preview_status: "READY",
+    });
+
+    await user.click(screen.getByRole("button", { name: /approve and continue/i }));
+
+    expect((await screen.findAllByText(/latest applied checkpoint/i)).length).toBeGreaterThan(0);
+    expect(screen.getByText(/review results refreshed/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/voice and tts review/i).length).toBeGreaterThan(0);
+    expect(screen.getByText(/this review pass reflects the latest approved changes from/i)).toBeInTheDocument();
+    expect(screen.getByText(/reflected in results/i)).toBeInTheDocument();
+    expect(screen.getByText(/flags match the latest rebuilt pass/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
+    expect(await screen.findByText(/this segment matches the latest rebuilt pass/i)).toBeInTheDocument();
+  });
+
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
     getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });

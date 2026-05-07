@@ -66,4 +66,26 @@ describe("ReviewResultsPanel", () => {
     await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
     expect(onRefineSegment).toHaveBeenCalledWith("seg-2");
   });
+
+  it("explains which rebuilt pass the flagged list belongs to when a checkpoint was recently reflected", () => {
+    renderWithProviders(
+      <ReviewResultsPanel
+        draft={draft}
+        previewReady
+        previewUri="/preview.mp4"
+        previewWatermarked
+        flaggedCheckpointTrail={{
+          label: "Translation review",
+          status: "reflected",
+        }}
+        onSelectSegment={() => {}}
+        onRefineSegment={() => {}}
+        onJumpToStep={() => {}}
+        onOpenPayment={() => {}}
+      />,
+    );
+
+    expect(screen.getByText(/flags match the latest rebuilt pass/i)).toBeInTheDocument();
+    expect(screen.getByText(/translation review/i)).toBeInTheDocument();
+  });
 });

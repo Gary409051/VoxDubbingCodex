@@ -232,6 +232,13 @@ function formatJobDate(value: string) {
   return new Date(value).toLocaleString();
 }
 
+function workspaceJobHref(job: AccountWorkspaceView["recent_jobs"][number]) {
+  if (job.is_anonymous && job.access_token) {
+    return `/jobs/${job.job_id}?access_token=${encodeURIComponent(job.access_token)}`;
+  }
+  return `/jobs/${job.job_id}`;
+}
+
   return (
     <section className="workspace-grid">
       <div className="panel stack">
@@ -353,7 +360,7 @@ function formatJobDate(value: string) {
                 <strong>{formatJobDate(job.updated_at)}</strong>
               </div>
               <div className="button-row wrap">
-                <Link className="button secondary" to={`/jobs/${job.job_id}`}>
+                <Link className="button secondary" to={workspaceJobHref(job)}>
                   {t("openWorkspaceJob")}
                 </Link>
               </div>

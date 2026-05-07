@@ -7,6 +7,10 @@ type Props = {
   previewReady: boolean;
   previewUri: string | null;
   previewWatermarked: boolean;
+  flaggedCheckpointTrail?: {
+    label: string;
+    status: "reopened" | "rebuilding" | "reflected";
+  } | null;
   onSelectSegment: (segmentId: string) => void;
   onRefineSegment: (segmentId: string) => void;
   onJumpToStep: (stepId: Exclude<StudioStepId, "review" | "unlock">) => void;
@@ -23,6 +27,7 @@ export function ReviewResultsPanel({
   previewReady,
   previewUri,
   previewWatermarked,
+  flaggedCheckpointTrail,
   onSelectSegment,
   onRefineSegment,
   onJumpToStep,
@@ -84,6 +89,18 @@ export function ReviewResultsPanel({
               <p className="muted">{t("reviewResultsFlaggedBody")}</p>
             </div>
           </div>
+          {flaggedCheckpointTrail ? (
+            <p className="review-lineage-note muted">
+              <strong>{flaggedCheckpointTrail.label}.</strong>{" "}
+              <span>
+                {flaggedCheckpointTrail.status === "reopened"
+                  ? t("reviewResultsFlaggedLineageReopened")
+                  : flaggedCheckpointTrail.status === "rebuilding"
+                  ? t("reviewResultsFlaggedLineageRebuilding")
+                  : t("reviewResultsFlaggedLineageReflected")}
+              </span>
+            </p>
+          ) : null}
           {draft.flaggedSegments.length ? (
             <div className="review-flagged-list">
               {draft.flaggedSegments.map((segment) => (

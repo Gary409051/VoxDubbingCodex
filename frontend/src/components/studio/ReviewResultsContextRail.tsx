@@ -7,6 +7,10 @@ type Props = {
   draft: ReviewResultsDraft;
   previewReady: boolean;
   paymentReady: boolean;
+  latestCheckpointTrail?: {
+    label: string;
+    status: "reopened" | "rebuilding" | "reflected";
+  } | null;
 };
 
 function formatTimestamp(seconds: number) {
@@ -14,7 +18,7 @@ function formatTimestamp(seconds: number) {
   return `${rounded.toFixed(1)}s`;
 }
 
-export function ReviewResultsContextRail({ draft, previewReady, paymentReady }: Props) {
+export function ReviewResultsContextRail({ draft, previewReady, paymentReady, latestCheckpointTrail }: Props) {
   const { t } = useI18n();
   const selectedSegment = useMemo(
     () => draft.previewSegments.find((segment) => segment.segmentId === draft.selectedSegmentId) ?? null,
@@ -43,6 +47,26 @@ export function ReviewResultsContextRail({ draft, previewReady, paymentReady }: 
         <span>{previewReady ? t("stateReady") : t("stateWaiting")}</span>
         <span className="muted">{paymentReady ? t("unlockReady") : t("previewFirstHint")}</span>
       </div>
+
+      {latestCheckpointTrail ? (
+        <div className="panel stack compact">
+          <p className="eyebrow">
+            {latestCheckpointTrail.status === "reopened"
+              ? t("reviewResultsCheckpointContextTitle")
+              : latestCheckpointTrail.status === "rebuilding"
+              ? t("reviewResultsCheckpointRebuildingTitle")
+              : t("reviewResultsCheckpointReflectedTitle")}
+          </p>
+          <strong>{latestCheckpointTrail.label}</strong>
+          <span className="muted">
+            {latestCheckpointTrail.status === "reopened"
+              ? t("reviewResultsCheckpointContextBody")
+              : latestCheckpointTrail.status === "rebuilding"
+              ? t("reviewResultsCheckpointRebuildingBody")
+              : t("reviewResultsCheckpointReflectedBody")}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }

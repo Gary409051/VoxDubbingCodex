@@ -6,13 +6,19 @@ type Props = {
   currentStep: StudioStepId;
   job: WorkspaceJobView;
   t: (key: TranslationKey) => string;
+  checkpointTrail?: {
+    step: Exclude<StudioStepId, "review" | "unlock">;
+    status: "reopened" | "rebuilding" | "reflected";
+  } | null;
 };
 
-export function StudioStepRail({ currentStep, job, t }: Props) {
+export function StudioStepRail({ currentStep, job, t, checkpointTrail }: Props) {
   return (
     <aside className="studio-step-rail" aria-label={t("studioStepsAriaLabel")}>
       {STUDIO_STEPS.map((step) => {
         const state = deriveStudioStepState(job, step.id);
+        const trailStatus =
+          checkpointTrail && checkpointTrail.step === step.id ? checkpointTrail.status : null;
 
         return (
           <div
@@ -28,6 +34,15 @@ export function StudioStepRail({ currentStep, job, t }: Props) {
             <div className="studio-step-copy">
               <strong>{t(step.titleKey)}</strong>
               <span>{t(step.labelKey)}</span>
+              {trailStatus ? (
+                <span className={`studio-step-trail ${trailStatus}`}>
+                  {trailStatus === "reopened"
+                    ? t("studioStepTrailReopened")
+                    : trailStatus === "rebuilding"
+                    ? t("studioStepTrailRebuilding")
+                    : t("studioStepTrailReflected")}
+                </span>
+              ) : null}
             </div>
           </div>
         );

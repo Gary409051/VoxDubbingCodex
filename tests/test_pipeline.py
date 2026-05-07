@@ -3494,6 +3494,21 @@ def test_account_workspace_view_lists_recent_jobs_and_profile_defaults(tmp_path)
             upload_path=upload_path,
             upload_filename="sample.mp4",
         )
+        create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="fr",
+                mode=JobMode.STUDIO,
+                ui_locale="en",
+                is_anonymous=True,
+                account_key="acct-home-1",
+                auto_start=False,
+            ),
+            upload_path=upload_path,
+            upload_filename="sample.mp4",
+        )
 
         account = get_account_workspace_view(session, "acct-home-1")
 
@@ -3501,9 +3516,15 @@ def test_account_workspace_view_lists_recent_jobs_and_profile_defaults(tmp_path)
         assert account.profile.preferred_ui_locale == "zh-Hans"
         assert account.profile.default_target_language == "ja"
         assert account.profile.default_mode == JobMode.STUDIO
-        assert len(account.recent_jobs) == 1
-        assert account.recent_jobs[0].target_language == "ja"
+        assert len(account.recent_jobs) == 2
+        assert account.recent_jobs[0].target_language == "fr"
         assert account.recent_jobs[0].mode == JobMode.STUDIO
+        assert account.recent_jobs[0].is_anonymous is True
+        assert account.recent_jobs[0].access_token is not None
+        assert account.recent_jobs[1].target_language == "ja"
+        assert account.recent_jobs[1].mode == JobMode.STUDIO
+        assert account.recent_jobs[1].is_anonymous is False
+        assert account.recent_jobs[1].access_token is None
 
 
 def test_update_account_profile_persists_preferences(tmp_path):

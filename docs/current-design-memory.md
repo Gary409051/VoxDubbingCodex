@@ -30,6 +30,16 @@ The product should feel:
 - trustworthy before payment
 - powerful without feeling technical
 
+Approved visual direction:
+
+- studio-grade operational UI
+- quiet, dense, and multilingual-safe
+- professional localization workspace, not marketing-heavy creator software
+
+Theme sentence:
+
+- a professional localization studio with a fast front door and a calm finishing room
+
 ## Product Modes
 
 ### Instant Dub

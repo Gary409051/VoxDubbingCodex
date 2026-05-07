@@ -187,6 +187,8 @@ class AccountJobListItem(BaseModel):
     job_id: str
     target_language: str
     mode: JobMode = JobMode.INSTANT
+    is_anonymous: bool = True
+    access_token: str | None = None
     status: ProcessingStatus
     payment_status: PaymentStatus = PaymentStatus.PENDING
     unlock_status: UnlockStatus = UnlockStatus.LOCKED

@@ -436,6 +436,8 @@ def get_account_workspace_view(session: Session, account_key: str) -> AccountWor
                     "job_id": job.job_id,
                     "target_language": job.target_language,
                     "mode": job.presentation_state.mode if job.presentation_state else JobMode.INSTANT.value,
+                    "is_anonymous": job.presentation_state.is_anonymous if job.presentation_state else True,
+                    "access_token": job.presentation_state.access_token if job.presentation_state else None,
                     "status": job.status,
                     "payment_status": (
                         job.presentation_state.payment_status if job.presentation_state else PaymentStatus.PENDING.value

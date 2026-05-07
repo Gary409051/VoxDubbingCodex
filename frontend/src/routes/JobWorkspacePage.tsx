@@ -289,6 +289,11 @@ type StudioCheckpointTransitionState = {
   body: string;
 };
 
+type StudioCheckpointTrailState = {
+  step: Exclude<StudioStepId, "review" | "unlock">;
+  status: "reopened" | "rebuilding" | "reflected";
+};
+
 function isStudioTransitionReadyForNextReview(
   transition: StudioCheckpointTransitionState,
   workflowStep: StudioStepId | null,
@@ -298,6 +303,26 @@ function isStudioTransitionReadyForNextReview(
     return workflowStep === "review";
   }
   return workflowStep === transition.nextStep && requiresReview;
+}
+
+function studioCheckpointLabel(
+  step: Exclude<StudioStepId, "review" | "unlock">,
+  t: (key: any) => string,
+) {
+  if (step === "diarization") return t("studioCheckpointLabelDiarization");
+  if (step === "transcription") return t("studioCheckpointLabelTranscription");
+  if (step === "translation") return t("studioCheckpointLabelTranslation");
+  return t("studioCheckpointLabelVoices");
+}
+
+function studioReopenedCheckpointTitle(
+  step: Exclude<StudioStepId, "review" | "unlock">,
+  t: (key: any) => string,
+) {
+  if (step === "diarization") return t("reviewResultsReopenedStep1Title");
+  if (step === "transcription") return t("reviewResultsReopenedStep2Title");
+  if (step === "translation") return t("reviewResultsReopenedStep3Title");
+  return t("reviewResultsReopenedStep4Title");
 }
 
 export function JobWorkspacePage() {
@@ -364,6 +389,7 @@ export function JobWorkspacePage() {
   const [recordingSpeakerId, setRecordingSpeakerId] = useState<string | null>(null);
   const [reviewStepOverride, setReviewStepOverride] = useState<Exclude<StudioStepId, "review" | "unlock"> | null>(null);
   const [checkpointTransition, setCheckpointTransition] = useState<StudioCheckpointTransitionState | null>(null);
+  const [checkpointTrail, setCheckpointTrail] = useState<StudioCheckpointTrailState | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
@@ -432,6 +458,11 @@ export function JobWorkspacePage() {
         Boolean(job?.progress.requires_review),
       )
     ) {
+      setCheckpointTrail((current) =>
+        current && current.step === checkpointTransition.holdingStep
+          ? { step: checkpointTransition.holdingStep, status: "reflected" }
+          : current,
+      );
       setCheckpointTransition(null);
     }
   }, [checkpointTransition, job?.progress.requires_review, workflowStudioStep]);
@@ -1455,6 +1486,7 @@ export function JobWorkspacePage() {
     setDetail(refreshedDetail);
     setReviewStepOverride(null);
     resetDownstreamCheckpointState(step);
+    setCheckpointTrail({ step, status: "rebuilding" });
     setCheckpointTransition(buildCheckpointTransitionState(step));
   }
 
@@ -2133,6 +2165,7 @@ export function JobWorkspacePage() {
 
   function handleJumpBackToStudioStep(stepId: Exclude<StudioStepId, "review" | "unlock">) {
     setReviewStepOverride(stepId);
+    setCheckpointTrail({ step: stepId, status: "reopened" });
   }
 
   function handleReturnToReviewResults() {
@@ -2700,6 +2733,14 @@ export function JobWorkspacePage() {
                   previewReady={previewReady}
                   previewUri={job.preview.uri}
                   previewWatermarked={job.preview.is_watermarked}
+                  flaggedCheckpointTrail={
+                    checkpointTrail
+                      ? {
+                          label: studioCheckpointLabel(checkpointTrail.step, t),
+                          status: checkpointTrail.status,
+                        }
+                      : null
+                  }
                   onSelectSegment={handleSelectReviewSegment}
                   onRefineSegment={openWorkbench}
                   onJumpToStep={handleJumpBackToStudioStep}
@@ -4268,6 +4309,19 @@ export function JobWorkspacePage() {
       <strong>{checkpointTransition.title}</strong>
       <p className="muted">{checkpointTransition.body}</p>
     </div>
+  ) : workflowStudioStep === "review" && reviewStepOverride && checkpointTrail?.status === "reopened" && checkpointTrail.step === reviewStepOverride ? (
+    <div className="studio-processing-banner panel stack" role="status" aria-live="polite">
+      <p className="eyebrow">{t("reviewResultsReopenedKicker")}</p>
+      <strong>{studioReopenedCheckpointTitle(reviewStepOverride, t)}</strong>
+      <p className="muted">{t("reviewResultsReopenedBody")}</p>
+    </div>
+  ) : workflowStudioStep === "review" && !reviewStepOverride && checkpointTrail?.status === "reflected" ? (
+    <div className="studio-processing-banner panel stack" role="status" aria-live="polite">
+      <p className="eyebrow">{t("reviewResultsCheckpointReflectedTitle")}</p>
+      <strong>{t("reviewResultsReflectedBannerTitle")}</strong>
+      <p>{studioCheckpointLabel(checkpointTrail.step, t)}</p>
+      <p className="muted">{t("reviewResultsReflectedBannerBody")}</p>
+    </div>
   ) : stepOneProcessingResume ? (
     <div className="studio-processing-banner panel stack" role="status" aria-live="polite">
       <p className="eyebrow">{t("studioTransitionKicker")}</p>
@@ -4286,6 +4340,7 @@ export function JobWorkspacePage() {
       generatedAudioUri={selectedStepFourRow?.ttsAudioUri ?? workbench?.tts_audio.uri ?? null}
       originalWaveform={studioWaveform}
       statusBanner={studioStatusBanner}
+      checkpointTrail={checkpointTrail}
       contextRail={
         currentStudioStep === "diarization" && stepOneDraft ? (
           <StepOneContextRail
@@ -4312,12 +4367,28 @@ export function JobWorkspacePage() {
               queueIndex={queueIndex}
               queueLength={filteredSegments.length}
               flaggedReasonLabels={selectedRefinementFlagReasons}
+              checkpointTrail={
+                checkpointTrail
+                  ? {
+                      label: studioCheckpointLabel(checkpointTrail.step, t),
+                      status: checkpointTrail.status,
+                    }
+                  : null
+              }
             />
           ) : (
           <ReviewResultsContextRail
             draft={effectiveReviewResultsDraft}
             previewReady={previewReady}
             paymentReady={previewReady && reviewComplete}
+            latestCheckpointTrail={
+              checkpointTrail
+                ? {
+                    label: studioCheckpointLabel(checkpointTrail.step, t),
+                    status: checkpointTrail.status,
+                  }
+                : null
+            }
           />
           )
         ) : undefined

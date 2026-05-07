@@ -6,6 +6,10 @@ type Props = {
   queueIndex: number;
   queueLength: number;
   flaggedReasonLabels: string[];
+  checkpointTrail?: {
+    label: string;
+    status: "reopened" | "rebuilding" | "reflected";
+  } | null;
 };
 
 export function ReviewRefinementContextRail({
@@ -13,6 +17,7 @@ export function ReviewRefinementContextRail({
   queueIndex,
   queueLength,
   flaggedReasonLabels,
+  checkpointTrail,
 }: Props) {
   const { t } = useI18n();
 
@@ -66,6 +71,19 @@ export function ReviewRefinementContextRail({
           <p className="muted">{t("reviewRefinementNoFlags")}</p>
         )}
       </div>
+
+      {checkpointTrail ? (
+        <p className="review-lineage-note muted">
+          <strong>{checkpointTrail.label}.</strong>{" "}
+          <span>
+            {checkpointTrail.status === "reopened"
+              ? t("reviewRefinementLineageReopened")
+              : checkpointTrail.status === "rebuilding"
+              ? t("reviewRefinementLineageRebuilding")
+              : t("reviewRefinementLineageReflected")}
+          </span>
+        </p>
+      ) : null}
     </div>
   );
 }

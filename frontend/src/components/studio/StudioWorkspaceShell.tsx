@@ -14,6 +14,10 @@ type Props = {
   children: ReactNode;
   showTtsPlayer: boolean;
   t: (key: TranslationKey) => string;
+  checkpointTrail?: {
+    step: Exclude<StudioStepId, "review" | "unlock">;
+    status: "reopened" | "rebuilding" | "reflected";
+  } | null;
   contextRail?: ReactNode;
   statusBanner?: ReactNode;
   originalAudioUri?: string | null;
@@ -45,6 +49,7 @@ export function StudioWorkspaceShell({
   children,
   showTtsPlayer,
   t,
+  checkpointTrail,
   contextRail,
   statusBanner,
   originalAudioUri,
@@ -62,7 +67,7 @@ export function StudioWorkspaceShell({
         generatedAudioUri={generatedAudioUri}
       />
       <div className="studio-body">
-        <StudioStepRail currentStep={currentStep} job={job} t={t} />
+        <StudioStepRail currentStep={currentStep} job={job} t={t} checkpointTrail={checkpointTrail} />
         <div className="studio-main">
           {statusBanner}
           {children}
