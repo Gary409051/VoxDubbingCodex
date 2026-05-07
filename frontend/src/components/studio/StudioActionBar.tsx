@@ -23,17 +23,27 @@ export function StudioActionBar({
   onSave,
   onApprove,
 }: Props) {
+  if (!onBack && !onSave && !onApprove) {
+    return null;
+  }
+
   return (
     <div className="studio-action-bar" role="toolbar" aria-label={t("studioActionsAriaLabel")}>
-      <button type="button" className="button secondary" onClick={onBack}>
-        {backLabel ?? t("studioBack")}
-      </button>
-      <button type="button" className="button secondary" onClick={onSave} disabled={saveDisabled}>
-        {saveLabel ?? t("studioSaveDraft")}
-      </button>
-      <button type="button" className="button primary" onClick={onApprove} disabled={approveDisabled}>
-        {approveLabel ?? t("studioApproveContinue")}
-      </button>
+      {onBack ? (
+        <button type="button" className="button secondary" onClick={onBack}>
+          {backLabel ?? t("studioBack")}
+        </button>
+      ) : null}
+      {onSave ? (
+        <button type="button" className="button secondary" onClick={onSave} disabled={saveDisabled}>
+          {saveLabel ?? t("studioSaveDraft")}
+        </button>
+      ) : null}
+      {onApprove ? (
+        <button type="button" className="button primary" onClick={onApprove} disabled={approveDisabled}>
+          {approveLabel ?? t("studioApproveContinue")}
+        </button>
+      ) : null}
     </div>
   );
 }

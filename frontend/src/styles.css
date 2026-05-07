@@ -1235,6 +1235,16 @@ audio {
   gap: 12px;
 }
 
+.review-refinement-banner,
+.review-refinement-context {
+  gap: 12px;
+}
+
+.review-refinement-banner {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
 .step-two-checkpoint-card {
   background: var(--surface-subtle);
 }

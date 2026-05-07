@@ -40,6 +40,7 @@ import {
 } from "../components/studio/StepFourVoicePanel";
 import { ReviewResultsContextRail } from "../components/studio/ReviewResultsContextRail";
 import { ReviewResultsPanel } from "../components/studio/ReviewResultsPanel";
+import { ReviewRefinementContextRail } from "../components/studio/ReviewRefinementContextRail";
 import { StepThreeContextRail } from "../components/studio/StepThreeContextRail";
 import { StepThreeTranslationPanel } from "../components/studio/StepThreeTranslationPanel";
 import { StepTwoContextRail } from "../components/studio/StepTwoContextRail";
@@ -1416,6 +1417,7 @@ export function JobWorkspacePage() {
   }
 
   function openWorkbench(segmentId: string) {
+    setSelectedReviewSegmentId(segmentId);
     selectQueueSegment(segmentId, "workbench");
   }
 
@@ -2031,6 +2033,12 @@ export function JobWorkspacePage() {
 
   function handleReturnToReviewResults() {
     setReviewStepOverride(null);
+    if (workbench?.segment_id) {
+      setSelectedReviewSegmentId(workbench.segment_id);
+    }
+    if (activeTab === "workbench") {
+      setTab("overview");
+    }
   }
 
   function handleOpenPaymentFromReview() {
@@ -2096,6 +2104,15 @@ export function JobWorkspacePage() {
     || activeTab === "preview"
     || activeTab === "workbench"
     || selectedWorkbenchSegmentId !== null;
+  const isStudioReviewWorkbench =
+    showStudioShell
+    && workflowStudioStep === "review"
+    && activeTab === "workbench";
+  const showWorkbenchTab =
+    !showStudioShell
+    || workflowStudioStep === "review"
+    || workflowStudioStep === "unlock"
+    || activeTab === "workbench";
   const selectedStepOneSpeaker =
     stepOneDraft?.speakers.find((speaker) => speaker.speaker_id === selectedStepOneSpeakerId) ?? null;
   const selectedStepOneSegment =
@@ -2109,6 +2126,13 @@ export function JobWorkspacePage() {
           onBack: handleReturnToReviewResults,
         }
       : {};
+  const selectedRefinementFlagReasons = workbench
+    ? effectiveReviewResultsDraft?.flaggedSegments
+        .find((segment) => segment.segmentId === workbench.segment_id)
+        ?.reasons.map((reason) =>
+          reason === "needs_work" ? t("reviewResultsReasonNeedsWork") : t("reviewResultsReasonMissingTts"),
+        ) ?? []
+    : [];
   const speakerColorById = new Map(
     (diarizationPreview?.speakers ?? []).map((speaker) => [speaker.speaker_id, speaker.color] as const),
   );
@@ -2413,7 +2437,9 @@ export function JobWorkspacePage() {
       <button className={`tab ${activeTab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>{t("workspaceOverview")}</button>
       <button className={`tab ${activeTab === "speakers" ? "active" : ""}`} onClick={() => setTab("speakers")}>{t("workspaceSpeakers")}</button>
       <button className={`tab ${activeTab === "script" ? "active" : ""}`} onClick={() => setTab("script")}>{t("workspaceScript")}</button>
-      <button className={`tab ${activeTab === "workbench" ? "active" : ""}`} onClick={() => setTab("workbench")}>{t("workspaceWorkbench")}</button>
+      {showWorkbenchTab ? (
+        <button className={`tab ${activeTab === "workbench" ? "active" : ""}`} onClick={() => setTab("workbench")}>{t("workspaceWorkbench")}</button>
+      ) : null}
       <button className={`tab ${activeTab === "preview" ? "active" : ""}`} onClick={() => setTab("preview")}>{t("workspacePreview")}</button>
     </div>
   );
@@ -3394,7 +3420,24 @@ export function JobWorkspacePage() {
 
           {activeTab === "workbench" ? (
             <>
-              <h2>{t("workbenchTitle")}</h2>
+              {isStudioReviewWorkbench ? (
+                <div className="review-refinement-banner stack">
+                  <div className="section-heading">
+                    <div>
+                      <p className="eyebrow">{t("reviewRefinementKicker")}</p>
+                      <h2>{t("reviewRefinementTitle")}</h2>
+                      <p className="muted">{t("reviewRefinementBody")}</p>
+                    </div>
+                  </div>
+                  <div className="button-row wrap">
+                    <button className="button secondary" onClick={handleReturnToReviewResults}>
+                      {t("reviewResultsReturn")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <h2>{t("workbenchTitle")}</h2>
+              )}
               {detail?.segments?.length ? (
                 <>
                   <label className="stack">
@@ -4144,14 +4187,29 @@ export function JobWorkspacePage() {
             ttsReady={Boolean(stepFourWorkbench?.tts_audio.uri ?? selectedStepFourRow?.ttsAudioUri)}
           />
         ) : workflowStudioStep === "review" && effectiveReviewResultsDraft ? (
+          isStudioReviewWorkbench ? (
+            <ReviewRefinementContextRail
+              workbench={workbench}
+              queueIndex={queueIndex}
+              queueLength={filteredSegments.length}
+              flaggedReasonLabels={selectedRefinementFlagReasons}
+            />
+          ) : (
           <ReviewResultsContextRail
             draft={effectiveReviewResultsDraft}
             previewReady={previewReady}
             paymentReady={previewReady && reviewComplete}
           />
+          )
         ) : undefined
       }
       actionBar={
+        isStudioReviewWorkbench
+          ? {
+              backLabel: t("reviewResultsReturn"),
+              onBack: handleReturnToReviewResults,
+            }
+          :
         currentStudioStep === "diarization"
           ? {
               ...reviewOverrideAction,

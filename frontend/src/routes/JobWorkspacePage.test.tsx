@@ -311,6 +311,7 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByLabelText(/studio media/i)).toBeInTheDocument();
     expect(await screen.findByText(/review speakers first, then tighten segment boundaries/i)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /merge with next speaker/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /workbench/i })).not.toBeInTheDocument();
   });
 
   it("refreshes the selected playback range when a segment boundary changes", async () => {
@@ -412,9 +413,11 @@ describe("JobWorkspacePage", () => {
     });
 
     expect(await screen.findByText(/controlled preview/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /workbench/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
-    expect(await screen.findByRole("heading", { name: /segment workbench/i })).toBeInTheDocument();
+    expect((await screen.findAllByRole("button", { name: /return to review results/i })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByRole("heading", { name: /refine flagged segments/i })).length).toBeGreaterThan(0);
 
     window.history.pushState({}, "", "/jobs/job-1?access_token=token");
     getWorkspaceJobMock.mockResolvedValueOnce({
