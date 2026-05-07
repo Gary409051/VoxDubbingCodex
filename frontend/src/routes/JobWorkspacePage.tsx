@@ -31,6 +31,8 @@ import {
 } from "../api/client";
 import { StepOneContextRail } from "../components/studio/StepOneContextRail";
 import { StepOneReviewPanel } from "../components/studio/StepOneReviewPanel";
+import { StepTwoContextRail } from "../components/studio/StepTwoContextRail";
+import { StepTwoTranscriptPanel } from "../components/studio/StepTwoTranscriptPanel";
 import { StudioWorkspaceShell } from "../components/studio/StudioWorkspaceShell";
 import { useI18n } from "../i18n/I18nProvider";
 import {
@@ -41,6 +43,7 @@ import {
   removeSpeakerAndReassignSegments,
   type StepOneDraft,
 } from "../lib/studioStepOne";
+import { buildStepTwoDraft, type StepTwoDraft } from "../lib/studioStepTwo";
 import { deriveStudioCurrentStep } from "../lib/studioWorkflow";
 import type {
   CreditPackCheckoutView,
@@ -262,9 +265,13 @@ export function JobWorkspacePage() {
   const [diarizationReview, setDiarizationReview] = useState<DiarizationReviewUpdate | null>(null);
   const [stepOneDraft, setStepOneDraft] = useState<StepOneDraft | null>(null);
   const [stepOneSaving, setStepOneSaving] = useState(false);
+  const [stepTwoDraft, setStepTwoDraft] = useState<StepTwoDraft | null>(null);
+  const [stepTwoSaving, setStepTwoSaving] = useState(false);
+  const [stepTwoWorkbench, setStepTwoWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [playbackRange, setPlaybackRange] = useState({ start: 0, end: 0 });
   const [selectedStepOneSpeakerId, setSelectedStepOneSpeakerId] = useState<string | null>(null);
   const [selectedStepOneSegmentId, setSelectedStepOneSegmentId] = useState<string | null>(null);
+  const [selectedStepTwoSegmentId, setSelectedStepTwoSegmentId] = useState<string | null>(null);
   const [jobSettings, setJobSettings] = useState<WorkspaceJobSettings | null>(null);
   const [workbench, setWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [wallet, setWallet] = useState<CreditWalletView | null>(null);
@@ -305,6 +312,7 @@ export function JobWorkspacePage() {
   const mediaChunksRef = useRef<Blob[]>([]);
   const accessToken = searchParams.get("access_token");
   const activeTab = searchParams.get("tab") ?? "overview";
+  const currentStudioStep = job?.mode === "studio" ? deriveStudioCurrentStep(job) : null;
 
   useEffect(() => {
     let cancelled = false;
@@ -542,6 +550,76 @@ export function JobWorkspacePage() {
   }, [diarizationPreview, job?.mode]);
 
   useEffect(() => {
+    if (currentStudioStep !== "transcription" || !detail) {
+      return;
+    }
+
+    const nextDraft = buildStepTwoDraft(detail.segments);
+    const nextSelectedSegmentId = selectedStepTwoSegmentId ?? nextDraft.selectedSegmentId;
+    const selectedRow = nextDraft.rows.find((row) => row.segmentId === nextSelectedSegmentId) ?? nextDraft.rows[0] ?? null;
+
+    setStepTwoDraft({
+      ...nextDraft,
+      selectedSegmentId: selectedRow?.segmentId ?? null,
+      editorText: selectedRow?.displayText ?? "",
+      isDirty: false,
+    });
+    setSelectedStepTwoSegmentId(selectedRow?.segmentId ?? null);
+    if (selectedRow) {
+      setPlaybackRange({
+        start: selectedRow.startSeconds,
+        end: selectedRow.endSeconds,
+      });
+    }
+  }, [currentStudioStep, detail, selectedStepTwoSegmentId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadStepTwoWorkbench = async () => {
+      if (currentStudioStep !== "transcription" || !selectedStepTwoSegmentId) {
+        setStepTwoWorkbench(null);
+        return;
+      }
+
+      try {
+        const nextWorkbench = await getWorkspaceSegmentWorkbench(jobId, selectedStepTwoSegmentId, accessToken);
+        if (cancelled) {
+          return;
+        }
+
+        setStepTwoWorkbench(nextWorkbench);
+        setStepTwoDraft((current) => {
+          if (!current) return current;
+          const persistedText =
+            nextWorkbench.draft.corrected_text.trim()
+            || nextWorkbench.corrected_text_current?.trim()
+            || current.rows.find((row) => row.segmentId === selectedStepTwoSegmentId)?.displayText
+            || "";
+          return {
+            ...current,
+            rows: current.rows.map((row) =>
+              row.segmentId === selectedStepTwoSegmentId ? { ...row, displayText: persistedText } : row,
+            ),
+            selectedSegmentId: selectedStepTwoSegmentId,
+            editorText: persistedText,
+            isDirty: false,
+          };
+        });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Failed to load transcript draft.");
+        }
+      }
+    };
+
+    void loadStepTwoWorkbench();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, currentStudioStep, jobId, selectedStepTwoSegmentId]);
+
+  useEffect(() => {
     if (!job || !stepOneDraft?.isDirty || job.mode !== "studio") {
       return;
     }
@@ -565,6 +643,57 @@ export function JobWorkspacePage() {
 
     return () => window.clearTimeout(timeoutId);
   }, [job, stepOneDraft]);
+
+  useEffect(() => {
+    if (
+      !job
+      || currentStudioStep !== "transcription"
+      || !stepTwoDraft?.isDirty
+      || !selectedStepTwoSegmentId
+      || !stepTwoWorkbench
+    ) {
+      return;
+    }
+
+    const draftText = stepTwoDraft.editorText;
+    const timeoutId = window.setTimeout(async () => {
+      setStepTwoSaving(true);
+      try {
+        const updated = await updateWorkspaceSegmentWorkbench(
+          job.job_id,
+          selectedStepTwoSegmentId,
+          {
+            corrected_text: draftText,
+            translated_text: stepTwoWorkbench.draft.translated_text,
+            tts_emotion_hint: stepTwoWorkbench.draft.tts_emotion_hint,
+            tts_tone_hint: stepTwoWorkbench.draft.tts_tone_hint,
+            notes: stepTwoWorkbench.draft.notes,
+          },
+          job.access_token ?? undefined,
+        );
+        setStepTwoWorkbench(updated);
+        setStepTwoDraft((current) => {
+          if (!current || current.selectedSegmentId !== selectedStepTwoSegmentId) {
+            return current;
+          }
+          return {
+            ...current,
+            rows: current.rows.map((row) =>
+              row.segmentId === selectedStepTwoSegmentId ? { ...row, displayText: draftText } : row,
+            ),
+            editorText: draftText,
+            isDirty: false,
+          };
+        });
+      } catch (saveError) {
+        setError(saveError instanceof Error ? saveError.message : "Failed to autosave Step 2 draft.");
+      } finally {
+        setStepTwoSaving(false);
+      }
+    }, 500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [currentStudioStep, job, selectedStepTwoSegmentId, stepTwoDraft, stepTwoWorkbench]);
 
   const expiryLabel = useMemo(() => {
     if (!job?.expires_at) return "—";
@@ -614,6 +743,107 @@ export function JobWorkspacePage() {
     });
   }
 
+  function handleStepOneBoundaryChange(segmentId: string, edge: "start" | "end", nextValue: number) {
+    if (!stepOneDraft) {
+      return;
+    }
+
+    const nextDraft = moveSegmentBoundary(stepOneDraft, segmentId, edge, nextValue);
+    setStepOneDraft(nextDraft);
+
+    if (segmentId === selectedStepOneSegmentId) {
+      const segment = nextDraft.segments.find((item) => item.segment_id === segmentId);
+      if (segment) {
+        setPlaybackRange({
+          start: segment.start_seconds,
+          end: segment.end_seconds,
+        });
+      }
+    }
+  }
+
+  function handleSelectStepTwoSegment(segmentId: string) {
+    const row = stepTwoDraft?.rows.find((item) => item.segmentId === segmentId) ?? null;
+    setSelectedStepTwoSegmentId(segmentId);
+    if (row) {
+      setPlaybackRange({
+        start: row.startSeconds,
+        end: row.endSeconds,
+      });
+    }
+    setStepTwoDraft((current) => {
+      if (!current || !row) return current;
+      return {
+        ...current,
+        selectedSegmentId: segmentId,
+        editorText: row.displayText,
+      };
+    });
+  }
+
+  function handleStepTwoEditorChange(nextValue: string) {
+    setStepTwoDraft((current) => {
+      if (!current || !current.selectedSegmentId) {
+        return current;
+      }
+
+      return {
+        ...current,
+        rows: current.rows.map((row) =>
+          row.segmentId === current.selectedSegmentId ? { ...row, displayText: nextValue } : row,
+        ),
+        editorText: nextValue,
+        isDirty: true,
+      };
+    });
+  }
+
+  async function persistStepTwoDraft() {
+    if (
+      !job
+      || !stepTwoDraft
+      || !stepTwoDraft.selectedSegmentId
+      || !stepTwoWorkbench
+    ) {
+      return;
+    }
+
+    setStepTwoSaving(true);
+    try {
+      const updated = await updateWorkspaceSegmentWorkbench(
+        job.job_id,
+        stepTwoDraft.selectedSegmentId,
+        {
+          corrected_text: stepTwoDraft.editorText,
+          translated_text: stepTwoWorkbench.draft.translated_text,
+          tts_emotion_hint: stepTwoWorkbench.draft.tts_emotion_hint,
+          tts_tone_hint: stepTwoWorkbench.draft.tts_tone_hint,
+          notes: stepTwoWorkbench.draft.notes,
+        },
+        job.access_token ?? undefined,
+      );
+      setStepTwoWorkbench(updated);
+      setStepTwoDraft((current) => {
+        if (!current || current.selectedSegmentId !== stepTwoDraft.selectedSegmentId) {
+          return current;
+        }
+        return {
+          ...current,
+          rows: current.rows.map((row) =>
+            row.segmentId === stepTwoDraft.selectedSegmentId
+              ? { ...row, displayText: stepTwoDraft.editorText }
+              : row,
+          ),
+          isDirty: false,
+        };
+      });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Failed to save Step 2 draft.");
+    } finally {
+      setStepTwoSaving(false);
+    }
+  }
+
   async function handleSaveStepOneDraft() {
     if (!job || !stepOneDraft) return;
     setStepOneSaving(true);
@@ -652,6 +882,20 @@ export function JobWorkspacePage() {
       setError(approveError instanceof Error ? approveError.message : "Failed to approve Step 1.");
     } finally {
       setStepOneSaving(false);
+    }
+  }
+
+  async function handleApproveStepTwo() {
+    await persistStepTwoDraft();
+    try {
+      const [refreshedJob, refreshedDetail] = await Promise.all([
+        getWorkspaceJob(jobId, accessToken),
+        getWorkspaceJobDetail(jobId, accessToken),
+      ]);
+      setJob(refreshedJob);
+      setDetail(refreshedDetail);
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 2 state.");
     }
   }
 
@@ -1309,19 +1553,22 @@ export function JobWorkspacePage() {
   }
 
   const showStudioShell = job.mode === "studio";
-  const currentStudioStep = showStudioShell ? deriveStudioCurrentStep(job) : null;
   const showTtsPlayer =
     activeTab === "preview" || activeTab === "workbench" || selectedWorkbenchSegmentId !== null;
   const selectedStepOneSpeaker =
     stepOneDraft?.speakers.find((speaker) => speaker.speaker_id === selectedStepOneSpeakerId) ?? null;
   const selectedStepOneSegment =
     stepOneDraft?.segments.find((segment) => segment.segment_id === selectedStepOneSegmentId) ?? null;
-  const stepOneWaveform = showStudioShell && stepOneDraft && diarizationPreview
+  const speakerColorById = new Map(
+    (diarizationPreview?.speakers ?? []).map((speaker) => [speaker.speaker_id, speaker.color] as const),
+  );
+  const stepOneWaveform = showStudioShell && currentStudioStep === "diarization" && stepOneDraft && diarizationPreview
     ? {
         durationSeconds: stepOneDraft.durationSeconds,
         points: diarizationPreview.waveform.points,
         range: playbackRange,
         onRangeChange: handleStepOneRangeChange,
+        onBoundaryChange: handleStepOneBoundaryChange,
         speakerLanes: stepOneDraft.speakers.map((speaker) => {
           const ownedSegments = stepOneDraft.segments.filter((segment) => segment.speaker_id === speaker.speaker_id);
           if (ownedSegments.length === 0) {
@@ -1359,6 +1606,60 @@ export function JobWorkspacePage() {
         })),
       }
     : undefined;
+  const stepTwoWaveform = showStudioShell && currentStudioStep === "transcription" && stepTwoDraft && diarizationPreview
+    ? {
+        durationSeconds: diarizationPreview.duration_seconds,
+        points: diarizationPreview.waveform.points,
+        range: playbackRange,
+        onRangeChange: setPlaybackRange,
+        speakerLanes: Array.from(
+          stepTwoDraft.rows.reduce((accumulator, row) => {
+            if (!row.speakerId) return accumulator;
+            const current = accumulator.get(row.speakerId);
+            if (!current) {
+              accumulator.set(row.speakerId, {
+                id: row.speakerId,
+                left: diarizationPreview.duration_seconds > 0 ? (row.startSeconds / diarizationPreview.duration_seconds) * 100 : 0,
+                width:
+                  diarizationPreview.duration_seconds > 0
+                    ? Math.max(3, ((row.endSeconds - row.startSeconds) / diarizationPreview.duration_seconds) * 100)
+                    : 3,
+                color: speakerColorById.get(row.speakerId) ?? "#6c8dff",
+                label: row.speakerId,
+              });
+              return accumulator;
+            }
+
+            const nextStart = Math.min((current.left / 100) * diarizationPreview.duration_seconds, row.startSeconds);
+            const nextEnd = Math.max(
+              ((current.left + current.width) / 100) * diarizationPreview.duration_seconds,
+              row.endSeconds,
+            );
+            accumulator.set(row.speakerId, {
+              ...current,
+              left: diarizationPreview.duration_seconds > 0 ? (nextStart / diarizationPreview.duration_seconds) * 100 : 0,
+              width:
+                diarizationPreview.duration_seconds > 0
+                  ? Math.max(3, ((nextEnd - nextStart) / diarizationPreview.duration_seconds) * 100)
+                  : 3,
+            });
+            return accumulator;
+          }, new Map<string, { id: string; left: number; width: number; color: string; label: string }>()),
+        ).map(([, lane]) => lane),
+        segmentLanes: stepTwoDraft.rows.map((row) => ({
+          id: row.segmentId,
+          left: diarizationPreview.duration_seconds > 0 ? (row.startSeconds / diarizationPreview.duration_seconds) * 100 : 0,
+          width:
+            diarizationPreview.duration_seconds > 0
+              ? Math.max(3, ((row.endSeconds - row.startSeconds) / diarizationPreview.duration_seconds) * 100)
+              : 3,
+          color: speakerColorById.get(row.speakerId ?? "") ?? "#6c8dff",
+          label: row.segmentId,
+          selected: row.segmentId === selectedStepTwoSegmentId,
+        })),
+      }
+    : undefined;
+  const studioWaveform = stepOneWaveform ?? stepTwoWaveform;
 
   const workspaceTabs = (
     <div className="workspace-tabs">
@@ -1440,6 +1741,14 @@ export function JobWorkspacePage() {
                   onNotesChange={(value) =>
                     updateStepOneDraft((current) => ({ ...current, notes: value, isDirty: true }))
                   }
+                />
+              ) : currentStudioStep === "transcription" && stepTwoDraft ? (
+                <StepTwoTranscriptPanel
+                  rows={stepTwoDraft.rows}
+                  selectedSegmentId={selectedStepTwoSegmentId}
+                  editorText={stepTwoDraft.editorText}
+                  onSelectSegment={handleSelectStepTwoSegment}
+                  onEditorTextChange={handleStepTwoEditorChange}
                 />
               ) : (
               <>
@@ -2986,7 +3295,7 @@ export function JobWorkspacePage() {
       job={job}
       showTtsPlayer={showTtsPlayer}
       t={t}
-      originalWaveform={stepOneWaveform}
+      originalWaveform={studioWaveform}
       contextRail={
         currentStudioStep === "diarization" && stepOneDraft ? (
           <StepOneContextRail
@@ -2994,6 +3303,8 @@ export function JobWorkspacePage() {
             selectedSpeakerId={selectedStepOneSpeakerId}
             selectedSegmentId={selectedStepOneSegmentId}
           />
+        ) : currentStudioStep === "transcription" && stepTwoDraft ? (
+          <StepTwoContextRail rows={stepTwoDraft.rows} selectedSegmentId={selectedStepTwoSegmentId} />
         ) : undefined
       }
       actionBar={
@@ -3010,6 +3321,19 @@ export function JobWorkspacePage() {
                 void handleApproveStepOne();
               },
             }
+          : currentStudioStep === "transcription"
+            ? {
+                saveDisabled: !stepTwoDraft || !stepTwoWorkbench || stepTwoSaving,
+                approveDisabled: !stepTwoDraft || !stepTwoWorkbench || stepTwoSaving,
+                saveLabel: stepTwoSaving ? t("working") : t("studioSaveDraft"),
+                approveLabel: stepTwoSaving ? t("working") : t("studioApproveContinue"),
+                onSave: () => {
+                  void persistStepTwoDraft();
+                },
+                onApprove: () => {
+                  void handleApproveStepTwo();
+                },
+              }
           : undefined
       }
     >

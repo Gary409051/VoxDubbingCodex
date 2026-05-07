@@ -6,6 +6,7 @@ type OriginalWaveformProps = {
   points: number[];
   range: StudioWaveformRange;
   onRangeChange: (next: StudioWaveformRange) => void;
+  onBoundaryChange?: (segmentId: string, edge: "start" | "end", nextValue: number) => void;
   speakerLanes: StudioWaveformLane[];
   segmentLanes: StudioWaveformLane[];
 };
@@ -33,6 +34,7 @@ export function StudioMediaDeck({ showTtsPlayer, t, originalWaveform }: Props) {
     points: defaultPoints,
     range: defaultRange,
     onRangeChange: () => undefined,
+    onBoundaryChange: undefined,
     speakerLanes: defaultSpeakerLanes,
     segmentLanes: defaultSegmentLanes,
   };
@@ -45,6 +47,7 @@ export function StudioMediaDeck({ showTtsPlayer, t, originalWaveform }: Props) {
         points={waveform.points}
         range={waveform.range}
         onRangeChange={waveform.onRangeChange}
+        onBoundaryChange={waveform.onBoundaryChange}
         speakerLanes={waveform.speakerLanes}
         segmentLanes={waveform.segmentLanes}
       />

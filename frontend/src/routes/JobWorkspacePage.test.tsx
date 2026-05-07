@@ -1,4 +1,5 @@
 import { screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { renderWithProviders } from "../test/renderWithProviders";
@@ -159,8 +160,64 @@ const baseJobDetail = {
   full_result_locked: true,
   assets: [],
   speakers: [],
-  segments: [],
+  segments: [
+    {
+      segment_id: "seg-1",
+      speaker_id: "spk-1",
+      start_seconds: 0,
+      end_seconds: 4,
+      status: "DONE",
+      review_status: "unreviewed",
+      source_text: "Hello there",
+      source_text_raw: "Hello there",
+      expression_summary: null,
+      translated_text: "Bonjour",
+      tts_audio_uri: null,
+      alignment_summary: null,
+    },
+    {
+      segment_id: "seg-2",
+      speaker_id: "spk-2",
+      start_seconds: 4,
+      end_seconds: 8,
+      status: "DONE",
+      review_status: "unreviewed",
+      source_text: "How are you",
+      source_text_raw: "How are you",
+      expression_summary: null,
+      translated_text: "Comment ca va",
+      tts_audio_uri: null,
+      alignment_summary: null,
+    },
+  ],
   tasks: [],
+};
+
+const baseWorkbench = {
+  job_id: "job-1",
+  segment_id: "seg-1",
+  status: "DONE",
+  speaker_id: "spk-1",
+  speaker_label: "Speaker 1",
+  start_seconds: 0,
+  end_seconds: 4,
+  source_text_raw: "Hello there",
+  corrected_text_current: "Hello there",
+  translated_text_current: "Bonjour",
+  approved_for_final_mix: false,
+  review_status: "unreviewed",
+  expression_summary: null,
+  draft: {
+    corrected_text: "",
+    translated_text: "",
+    tts_emotion_hint: "",
+    tts_tone_hint: "",
+    notes: "",
+  },
+  source_audio: { asset_id: null, uri: null },
+  tts_audio: { asset_id: null, uri: null },
+  aligned_audio: { asset_id: null, uri: null },
+  history: [],
 };
 
 const baseDiarizationPreview = {
@@ -222,6 +279,7 @@ describe("JobWorkspacePage", () => {
     getWorkspaceJobDetailMock.mockResolvedValue(baseJobDetail);
     getWorkspaceDiarizationPreviewMock.mockResolvedValue(baseDiarizationPreview);
     getWorkspaceDiarizationReviewMock.mockResolvedValue(baseDiarizationPreview.review);
+    getWorkspaceSegmentWorkbenchMock.mockResolvedValue(baseWorkbench);
 
     listCreditPacksMock.mockResolvedValue([]);
     getCreditWalletMock.mockResolvedValue(null);
@@ -238,6 +296,43 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByText(/original audio/i)).toBeInTheDocument();
     expect(await screen.findByText(/review speakers first, then tighten segment boundaries/i)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /merge with next speaker/i })).toBeInTheDocument();
+  });
+
+  it("refreshes the selected playback range when a segment boundary changes", async () => {
+    const user = userEvent.setup();
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    const speakerTwoButtons = await screen.findAllByRole("button", { name: /speaker 2/i });
+    const reviewPanelSpeakerTwo = speakerTwoButtons.find((button) => button.className.includes("studio-segment-row"));
+    expect(reviewPanelSpeakerTwo).toBeDefined();
+    await user.click(reviewPanelSpeakerTwo!);
+
+    expect(await screen.findByRole("button", { name: /move speaker 2 start earlier/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /move speaker 2 start earlier/i }));
+
+    expect((await screen.findAllByText(/7\.5s to 15\.0s/i)).length).toBeGreaterThan(0);
+  });
+
+  it("shows the transcription checkpoint when the studio workflow is in ASR review", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "ASR",
+        pending_stage: "TRANSCRIPT_CORRECT",
+        requires_review: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/review transcript text before translation/i)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /transcript text/i })).toBeInTheDocument();
   });
 
   it("keeps non-studio jobs on the legacy workspace frame", async () => {

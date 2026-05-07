@@ -19,6 +19,7 @@ type Props = {
     points: number[];
     range: { start: number; end: number };
     onRangeChange: (next: { start: number; end: number }) => void;
+    onBoundaryChange?: (segmentId: string, edge: "start" | "end", nextValue: number) => void;
     speakerLanes: Array<{ id: string; left: number; width: number; color: string; label: string }>;
     segmentLanes: Array<{ id: string; left: number; width: number; color: string; label: string; selected?: boolean }>;
   };

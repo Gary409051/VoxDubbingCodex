@@ -18,6 +18,7 @@ type Props = {
   points: number[];
   range: StudioWaveformRange;
   onRangeChange: (next: StudioWaveformRange) => void;
+  onBoundaryChange?: (segmentId: string, edge: "start" | "end", nextValue: number) => void;
   speakerLanes: StudioWaveformLane[];
   segmentLanes: StudioWaveformLane[];
 };
@@ -32,6 +33,7 @@ export function StudioWaveform({
   points,
   range,
   onRangeChange,
+  onBoundaryChange,
   speakerLanes,
   segmentLanes,
 }: Props) {
@@ -78,23 +80,62 @@ export function StudioWaveform({
           <div className="studio-waveform-lane" aria-label={`${title} segments`}>
             <span className="studio-waveform-lane-label">Segments</span>
             <div className="studio-waveform-lane-track">
-              {segmentLanes.map((lane) => (
-                <button
-                  key={lane.id}
-                  type="button"
-                  className={`studio-waveform-lane-chip segment ${lane.selected ? "selected" : ""}`}
-                  style={{ left: `${lane.left}%`, width: `${lane.width}%`, background: lane.color }}
-                  onClick={() =>
-                    onRangeChange({
-                      start: Number(((lane.left / 100) * durationSeconds).toFixed(1)),
-                      end: Number((((lane.left + lane.width) / 100) * durationSeconds).toFixed(1)),
-                    })
-                  }
-                >
-                  {lane.label}
-                </button>
-              ))}
+              {segmentLanes.map((lane) => {
+                const startSeconds = Number(((lane.left / 100) * durationSeconds).toFixed(1));
+                const endSeconds = Number((((lane.left + lane.width) / 100) * durationSeconds).toFixed(1));
+
+                return (
+                  <button
+                    key={lane.id}
+                    type="button"
+                    className={`studio-waveform-lane-chip segment ${lane.selected ? "selected" : ""}`}
+                    style={{ left: `${lane.left}%`, width: `${lane.width}%`, background: lane.color }}
+                    onClick={() =>
+                      onRangeChange({
+                        start: startSeconds,
+                        end: endSeconds,
+                      })
+                    }
+                  >
+                    {lane.label}
+                  </button>
+                );
+              })}
             </div>
+            {onBoundaryChange
+              ? segmentLanes
+                  .filter((lane) => lane.selected)
+                  .map((lane) => (
+                    <div key={`${lane.id}-boundary-controls`} className="studio-segment-handle-row">
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() =>
+                          onBoundaryChange(
+                            lane.id,
+                            "start",
+                            Number((((lane.left / 100) * durationSeconds) - 0.5).toFixed(1)),
+                          )
+                        }
+                      >
+                        Move {lane.label} start earlier
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() =>
+                          onBoundaryChange(
+                            lane.id,
+                            "end",
+                            Number(((((lane.left + lane.width) / 100) * durationSeconds) + 0.5).toFixed(1)),
+                          )
+                        }
+                      >
+                        Move {lane.label} end later
+                      </button>
+                    </div>
+                  ))
+              : null}
           </div>
         </div>
       </div>

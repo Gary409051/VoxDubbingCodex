@@ -38,4 +38,27 @@ describe("StudioWaveform", () => {
     await user.click(screen.getByRole("button", { name: /segment 1/i }));
     expect(onRangeChange).toHaveBeenLastCalledWith({ start: 6, end: 13.5 });
   });
+
+  it("emits a segment boundary change from the selected lane", async () => {
+    const user = userEvent.setup();
+    const onBoundaryChange = vi.fn();
+
+    renderWithProviders(
+      <StudioWaveform
+        title="Original audio"
+        durationSeconds={30}
+        points={[0.1, 0.5, 0.3, 0.6]}
+        range={{ start: 6, end: 13.5 }}
+        onRangeChange={vi.fn()}
+        onBoundaryChange={onBoundaryChange}
+        speakerLanes={[]}
+        segmentLanes={[
+          { id: "segment-1", left: 20, width: 25, color: "#4dd4aa", label: "Segment 1", selected: true },
+        ]}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: /move segment 1 start earlier/i }));
+    expect(onBoundaryChange).toHaveBeenCalledWith("segment-1", "start", 5.5);
+  });
 });
