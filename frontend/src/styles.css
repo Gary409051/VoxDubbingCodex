@@ -93,6 +93,7 @@ audio {
 }
 
 .app-shell {
+  --shell-topbar-height: 0px;
   min-height: 100vh;
   display: grid;
   grid-template-rows: auto 1fr auto;
@@ -675,18 +676,6 @@ audio {
   gap: 4px;
 }
 
-.upload-file-button {
-  position: relative;
-  overflow: hidden;
-}
-
-.upload-file-button input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -720,7 +709,7 @@ audio {
 .intake-sidebar,
 .workspace-sidebar {
   position: sticky;
-  top: 92px;
+  top: calc(var(--shell-topbar-height, 0px) + 16px);
 }
 
 .workspace-shell {

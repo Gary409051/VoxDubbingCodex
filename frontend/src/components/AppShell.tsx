@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 
 import { useI18n } from "../i18n/I18nProvider";
@@ -7,14 +7,45 @@ import { clearStoredAccountKey, getStoredAccountKey, onStoredAccountKeyChange } 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { locale, setLocale, t } = useI18n();
   const [accountKey, setAccountKey] = useState(() => getStoredAccountKey());
+  const topbarRef = useRef<HTMLElement | null>(null);
+  const [topbarHeight, setTopbarHeight] = useState(0);
 
   useEffect(() => onStoredAccountKeyChange(() => setAccountKey(getStoredAccountKey())), []);
 
+  useLayoutEffect(() => {
+    const topbarElement = topbarRef.current;
+    if (!topbarElement) return;
+
+    const measureTopbar = () => {
+      const nextHeight = Math.round(topbarElement.getBoundingClientRect().height);
+      setTopbarHeight((currentHeight) => (currentHeight === nextHeight ? currentHeight : nextHeight));
+    };
+
+    measureTopbar();
+    window.addEventListener("resize", measureTopbar);
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.removeEventListener("resize", measureTopbar);
+    }
+
+    const resizeObserver = new ResizeObserver(() => measureTopbar());
+    resizeObserver.observe(topbarElement);
+
+    return () => {
+      window.removeEventListener("resize", measureTopbar);
+      resizeObserver.disconnect();
+    };
+  }, []);
+
+  const shellStyle = {
+    "--shell-topbar-height": `${topbarHeight}px`,
+  } as CSSProperties;
+
   return (
-    <div className="app-shell">
-      <header className="topbar">
+    <div className="app-shell" style={shellStyle}>
+      <header className="topbar" ref={topbarRef}>
         <div className="topbar-primary">
-          <Link to="/" className="brand brand-lockup">
+          <Link to="/" className="brand-lockup">
             <span className="brand-mark" aria-hidden="true">
               VD
             </span>
