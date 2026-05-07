@@ -6610,7 +6610,7 @@ def test_worker_run_job_until_idle_processes_target_job(tmp_path):
         assert detail.status == ProcessingStatus.DONE
 
 
-def test_worker_run_job_until_idle_pauses_at_transcript_review_for_studio_jobs(tmp_path):
+def test_worker_run_job_until_idle_pauses_at_speaker_review_for_studio_jobs(tmp_path):
     db_path = tmp_path / "voxdubbing.db"
     storage_root = tmp_path / "object_store"
     settings = build_test_settings(db_path, storage_root)
@@ -6665,6 +6665,197 @@ def test_worker_run_job_until_idle_pauses_at_transcript_review_for_studio_jobs(t
     processed = worker.run_job_until_idle(job_id)
 
     assert processed > 0
+    with session_factory() as session:
+        view = get_workspace_job_view(session, job_id, access_token=token)
+        assert view is not None
+        assert view.progress.current_stage == PipelineStage.SPEAKER_REFINE
+        assert view.progress.requires_review is True
+        pending_stages = session.scalars(
+            select(Task.stage).where(Task.job_id == job_id, Task.status == ProcessingStatus.PENDING.value)
+        ).all()
+        assert PipelineStage.SEGMENT_OPTIMIZE.value not in pending_stages
+        assert PipelineStage.ASR.value not in pending_stages
+
+
+def test_confirmed_diarization_review_advances_studio_job_to_transcript_review(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source_video),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+
+    worker = DemoPipelineWorker(
+        settings=settings,
+        audio_extractor=FFmpegAudioExtractor(settings, storage),
+        diarizer=StubDiarizer(),
+        transcriber=StubTranscriber(),
+        transcript_corrector=StubTranscriptCorrector(),
+        translator=StubTranslator(),
+        tts_provider=StubTTSProvider(),
+    )
+    paused_processed = worker.run_job_until_idle(job_id)
+    assert paused_processed > 0
+
+    with session_factory() as session:
+        review_payload = {
+            "expected_speaker_count": 2,
+            "user_confirmed": True,
+            "speaker_hints": [],
+            "boundary_hints": [],
+            "optional_tags": {},
+            "notes": "",
+        }
+        review_uri = storage.write_text_artifact(
+            job_id,
+            "artifacts/diarization/review.json",
+            json.dumps(review_payload, indent=2),
+        )
+        session.add(
+            MediaAsset(
+                asset_id="review-asset-confirmed",
+                job_id=job_id,
+                kind=AssetKind.DIARIZATION_REVIEW.value,
+                uri=review_uri,
+                metadata_json={"user_confirmed": True},
+            )
+        )
+        session.commit()
+
+    resumed_processed = worker.run_job_until_idle(job_id)
+    assert resumed_processed > 0
+
+    with session_factory() as session:
+        view = get_workspace_job_view(session, job_id, access_token=token)
+        assert view is not None
+        assert view.progress.current_stage == PipelineStage.TRANSCRIPT_CORRECT
+        assert view.progress.requires_review is True
+        pending_stages = session.scalars(
+            select(Task.stage).where(Task.job_id == job_id, Task.status == ProcessingStatus.PENDING.value)
+        ).all()
+        assert PipelineStage.SPEAKER_REFINE.value not in pending_stages
+        assert PipelineStage.SEGMENT_OPTIMIZE.value not in pending_stages
+        assert PipelineStage.TRANSLATE.value not in pending_stages
+
+
+def test_worker_run_job_until_idle_pauses_at_transcript_review_for_studio_jobs(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source_video),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", mode=JobMode.STUDIO),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+
+    worker = DemoPipelineWorker(
+        settings=settings,
+        audio_extractor=FFmpegAudioExtractor(settings, storage),
+        diarizer=StubDiarizer(),
+        transcriber=StubTranscriber(),
+        transcript_corrector=StubTranscriptCorrector(),
+        translator=StubTranslator(),
+        tts_provider=StubTTSProvider(),
+    )
+    processed = worker.run_job_until_idle(job_id)
+    assert processed > 0
+
+    with session_factory() as session:
+        review_payload = {
+            "expected_speaker_count": 2,
+            "user_confirmed": True,
+            "speaker_hints": [],
+            "boundary_hints": [],
+            "optional_tags": {},
+            "notes": "",
+        }
+        review_uri = storage.write_text_artifact(
+            job_id,
+            "artifacts/diarization/review.json",
+            json.dumps(review_payload, indent=2),
+        )
+        session.add(
+            MediaAsset(
+                asset_id="review-asset-transcript-checkpoint",
+                job_id=job_id,
+                kind=AssetKind.DIARIZATION_REVIEW.value,
+                uri=review_uri,
+                metadata_json={"user_confirmed": True},
+            )
+        )
+        session.commit()
+
+    resumed_processed = worker.run_job_until_idle(job_id)
+    assert resumed_processed > 0
+
     with session_factory() as session:
         view = get_workspace_job_view(session, job_id, access_token=token)
         assert view is not None

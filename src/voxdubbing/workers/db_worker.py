@@ -128,12 +128,7 @@ class DemoPipelineWorker:
 
     def run_once(self) -> bool:
         with self.session_factory() as session:
-            task = session.scalar(
-                select(Task)
-                .where(Task.status == ProcessingStatus.PENDING.value)
-                .order_by(Task.created_at.asc())
-                .limit(1)
-            )
+            task = self._select_next_pending_task(session)
             if task is None:
                 return False
 
@@ -209,12 +204,7 @@ class DemoPipelineWorker:
         processed = 0
         while processed < max_tasks:
             with self.session_factory() as session:
-                task = session.scalar(
-                    select(Task)
-                    .where(Task.job_id == job_id, Task.status == ProcessingStatus.PENDING.value)
-                    .order_by(Task.created_at.asc())
-                    .limit(1)
-                )
+                task = self._select_next_pending_task(session, job_id=job_id)
                 if task is None:
                     self._refresh_job_terminal_state(job_id)
                     return processed
@@ -285,12 +275,7 @@ class DemoPipelineWorker:
         processed = 0
         while processed < max_tasks:
             with self.session_factory() as session:
-                task = session.scalar(
-                    select(Task)
-                    .where(Task.job_id == job_id, Task.status == ProcessingStatus.PENDING.value, Task.stage.in_(allowed_values))
-                    .order_by(Task.created_at.asc())
-                    .limit(1)
-                )
+                task = self._select_next_pending_task(session, job_id=job_id, allowed_stages=allowed_values)
                 if task is None:
                     self._refresh_job_terminal_state(job_id)
                     return processed
@@ -404,6 +389,33 @@ class DemoPipelineWorker:
 
     def _is_studio_job(self, job: Job | None) -> bool:
         return bool(job and job.presentation_state and job.presentation_state.mode == JobMode.STUDIO.value)
+
+    def _select_next_pending_task(
+        self,
+        session: Session,
+        *,
+        job_id: str | None = None,
+        allowed_stages: set[str] | None = None,
+    ) -> Task | None:
+        stmt = select(Task).where(Task.status == ProcessingStatus.PENDING.value).order_by(Task.created_at.asc())
+        if job_id is not None:
+            stmt = stmt.where(Task.job_id == job_id)
+        if allowed_stages is not None:
+            stmt = stmt.where(Task.stage.in_(allowed_stages))
+        pending_tasks = session.scalars(stmt).all()
+        for task in pending_tasks:
+            if not self._is_blocked_by_studio_review(session, task):
+                return task
+        return None
+
+    def _is_blocked_by_studio_review(self, session: Session, task: Task) -> bool:
+        if task.stage != PipelineStage.SPEAKER_REFINE.value:
+            return False
+        job = session.get(Job, task.job_id)
+        if not self._is_studio_job(job):
+            return False
+        review_payload = self._load_diarization_review_payload(session, task.job_id)
+        return not bool(review_payload.get("user_confirmed"))
 
     def _handle_audio_extract(self, session: Session, task: Task) -> None:
         run = session.get(PipelineRun, task.run_id)
