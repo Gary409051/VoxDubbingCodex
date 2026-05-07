@@ -38,6 +38,8 @@ import {
   type StepFourSelectedSpeakerCard,
   type StepFourSpeakerOption,
 } from "../components/studio/StepFourVoicePanel";
+import { ReviewResultsContextRail } from "../components/studio/ReviewResultsContextRail";
+import { ReviewResultsPanel } from "../components/studio/ReviewResultsPanel";
 import { StepThreeContextRail } from "../components/studio/StepThreeContextRail";
 import { StepThreeTranslationPanel } from "../components/studio/StepThreeTranslationPanel";
 import { StepTwoContextRail } from "../components/studio/StepTwoContextRail";
@@ -52,10 +54,11 @@ import {
   removeSpeakerAndReassignSegments,
   type StepOneDraft,
 } from "../lib/studioStepOne";
+import { buildReviewResultsDraft } from "../lib/studioReviewResults";
 import { buildStepFourDraft, selectStepFourSegment, type StepFourDraft } from "../lib/studioStepFour";
 import { buildStepThreeDraft, type StepThreeDraft } from "../lib/studioStepThree";
 import { buildStepTwoDraft, type StepTwoDraft } from "../lib/studioStepTwo";
-import { deriveStudioCurrentStep } from "../lib/studioWorkflow";
+import { deriveStudioCurrentStep, type StudioStepId } from "../lib/studioWorkflow";
 import type {
   CreditPackCheckoutView,
   CreditPackView,
@@ -292,6 +295,7 @@ export function JobWorkspacePage() {
   const [selectedStepFourSpeakerId, setSelectedStepFourSpeakerId] = useState<string | null>(null);
   const [selectedStepThreeSegmentId, setSelectedStepThreeSegmentId] = useState<string | null>(null);
   const [selectedStepTwoSegmentId, setSelectedStepTwoSegmentId] = useState<string | null>(null);
+  const [selectedReviewSegmentId, setSelectedReviewSegmentId] = useState<string | null>(null);
   const [jobSettings, setJobSettings] = useState<WorkspaceJobSettings | null>(null);
   const [workbench, setWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [wallet, setWallet] = useState<CreditWalletView | null>(null);
@@ -327,12 +331,17 @@ export function JobWorkspacePage() {
   const [speakerUploadLabels, setSpeakerUploadLabels] = useState<Record<string, string>>({});
   const [speakerUploadPreviewTexts, setSpeakerUploadPreviewTexts] = useState<Record<string, string>>({});
   const [recordingSpeakerId, setRecordingSpeakerId] = useState<string | null>(null);
+  const [reviewStepOverride, setReviewStepOverride] = useState<Exclude<StudioStepId, "review" | "unlock"> | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const mediaChunksRef = useRef<Blob[]>([]);
   const accessToken = searchParams.get("access_token");
   const activeTab = searchParams.get("tab") ?? "overview";
-  const currentStudioStep = job?.mode === "studio" ? deriveStudioCurrentStep(job) : null;
+  const workflowStudioStep = job?.mode === "studio" ? deriveStudioCurrentStep(job) : null;
+  const currentStudioStep =
+    workflowStudioStep === "review" && reviewStepOverride
+      ? reviewStepOverride
+      : workflowStudioStep;
 
   useEffect(() => {
     let cancelled = false;
@@ -361,6 +370,24 @@ export function JobWorkspacePage() {
       window.clearInterval(intervalId);
     };
   }, [accessToken, jobId]);
+
+  useEffect(() => {
+    if (workflowStudioStep !== "review" && reviewStepOverride) {
+      setReviewStepOverride(null);
+    }
+  }, [reviewStepOverride, workflowStudioStep]);
+
+  useEffect(() => {
+    if (workflowStudioStep !== "review") {
+      return;
+    }
+    if (!detail) {
+      setSelectedReviewSegmentId(null);
+      return;
+    }
+    const nextDraft = buildReviewResultsDraft(detail.segments);
+    setSelectedReviewSegmentId((current) => current ?? nextDraft.selectedSegmentId);
+  }, [detail, workflowStudioStep]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1902,6 +1929,13 @@ export function JobWorkspacePage() {
   ] as const;
   const filteredSegments =
     detail?.segments.filter((segment) => scriptReviewFilter === "all" || segment.review_status === scriptReviewFilter) ?? [];
+  const reviewResultsDraft = detail ? buildReviewResultsDraft(detail.segments) : null;
+  const effectiveReviewResultsDraft = reviewResultsDraft
+    ? {
+        ...reviewResultsDraft,
+        selectedSegmentId: selectedReviewSegmentId ?? reviewResultsDraft.selectedSegmentId,
+      }
+    : null;
   const selectedQueueSegmentId = (() => {
     const requestedSegmentId = searchParams.get("segment_id");
     if (requestedSegmentId && filteredSegments.some((segment) => segment.segment_id === requestedSegmentId)) {
@@ -1981,6 +2015,29 @@ export function JobWorkspacePage() {
     }
   }
 
+  function handleSelectReviewSegment(segmentId: string) {
+    const segment = detail?.segments.find((item) => item.segment_id === segmentId);
+    if (!segment) return;
+    setSelectedReviewSegmentId(segmentId);
+    setPlaybackRange({
+      start: segment.start_seconds,
+      end: segment.end_seconds,
+    });
+  }
+
+  function handleJumpBackToStudioStep(stepId: Exclude<StudioStepId, "review" | "unlock">) {
+    setReviewStepOverride(stepId);
+  }
+
+  function handleReturnToReviewResults() {
+    setReviewStepOverride(null);
+  }
+
+  function handleOpenPaymentFromReview() {
+    setReviewStepOverride(null);
+    setTab("preview");
+  }
+
   useEffect(() => {
     if ((activeTab !== "script" && activeTab !== "workbench") || !filteredSegments.length) {
       return;
@@ -2034,8 +2091,8 @@ export function JobWorkspacePage() {
   const showStudioShell = job.mode === "studio";
   const showTtsPlayer =
     currentStudioStep === "voices"
-    || currentStudioStep === "review"
-    || currentStudioStep === "unlock"
+    || workflowStudioStep === "review"
+    || workflowStudioStep === "unlock"
     || activeTab === "preview"
     || activeTab === "workbench"
     || selectedWorkbenchSegmentId !== null;
@@ -2045,6 +2102,13 @@ export function JobWorkspacePage() {
     stepOneDraft?.segments.find((segment) => segment.segment_id === selectedStepOneSegmentId) ?? null;
   const selectedStepFourRow =
     stepFourDraft?.rows.find((row) => row.segmentId === selectedStepFourSegmentId) ?? null;
+  const reviewOverrideAction =
+    workflowStudioStep === "review" && reviewStepOverride
+      ? {
+          backLabel: t("reviewResultsReturn"),
+          onBack: handleReturnToReviewResults,
+        }
+      : {};
   const speakerColorById = new Map(
     (diarizationPreview?.speakers ?? []).map((speaker) => [speaker.speaker_id, speaker.color] as const),
   );
@@ -2499,6 +2563,17 @@ export function JobWorkspacePage() {
                   onSelectSegment={handleSelectStepFourSegment}
                   onEmotionHintChange={handleStepFourEmotionChange}
                   onToneHintChange={handleStepFourToneChange}
+                />
+              ) : workflowStudioStep === "review" && effectiveReviewResultsDraft ? (
+                <ReviewResultsPanel
+                  draft={effectiveReviewResultsDraft}
+                  previewReady={previewReady}
+                  previewUri={job.preview.uri}
+                  previewWatermarked={job.preview.is_watermarked}
+                  onSelectSegment={handleSelectReviewSegment}
+                  onRefineSegment={openWorkbench}
+                  onJumpToStep={handleJumpBackToStudioStep}
+                  onOpenPayment={handleOpenPaymentFromReview}
                 />
               ) : (
               <>
@@ -4043,6 +4118,7 @@ export function JobWorkspacePage() {
   return (
     <StudioWorkspaceShell
       job={job}
+      currentStep={currentStudioStep ?? "diarization"}
       showTtsPlayer={showTtsPlayer}
       t={t}
       originalAudioUri={diarizationPreview?.source_audio_uri ?? null}
@@ -4067,11 +4143,18 @@ export function JobWorkspacePage() {
             selectedSegmentId={selectedStepFourSegmentId}
             ttsReady={Boolean(stepFourWorkbench?.tts_audio.uri ?? selectedStepFourRow?.ttsAudioUri)}
           />
+        ) : workflowStudioStep === "review" && effectiveReviewResultsDraft ? (
+          <ReviewResultsContextRail
+            draft={effectiveReviewResultsDraft}
+            previewReady={previewReady}
+            paymentReady={previewReady && reviewComplete}
+          />
         ) : undefined
       }
       actionBar={
         currentStudioStep === "diarization"
           ? {
+              ...reviewOverrideAction,
               saveDisabled: !stepOneDraft || stepOneSaving,
               approveDisabled: !stepOneDraft || stepOneSaving,
               saveLabel: stepOneSaving ? t("working") : t("studioSaveDraft"),
@@ -4083,8 +4166,9 @@ export function JobWorkspacePage() {
                 void handleApproveStepOne();
               },
             }
-          : currentStudioStep === "transcription"
+            : currentStudioStep === "transcription"
             ? {
+                ...reviewOverrideAction,
                 saveDisabled: !stepTwoDraft || !stepTwoWorkbench || stepTwoSaving,
                 approveDisabled: !stepTwoDraft || !stepTwoWorkbench || stepTwoSaving,
                 saveLabel: stepTwoSaving ? t("working") : t("studioSaveDraft"),
@@ -4098,6 +4182,7 @@ export function JobWorkspacePage() {
               }
             : currentStudioStep === "translation"
               ? {
+                  ...reviewOverrideAction,
                   saveDisabled: !stepThreeDraft || !stepThreeWorkbench || stepThreeSaving,
                   approveDisabled: !stepThreeDraft || !stepThreeWorkbench || stepThreeSaving,
                   saveLabel: stepThreeSaving ? t("working") : t("studioSaveDraft"),
@@ -4111,6 +4196,7 @@ export function JobWorkspacePage() {
                 }
               : currentStudioStep === "voices"
                 ? {
+                    ...reviewOverrideAction,
                     saveDisabled: !stepFourDraft || !stepFourWorkbench || stepFourSaving,
                     approveDisabled: !stepFourDraft || !stepFourWorkbench || stepFourSaving,
                     saveLabel: stepFourSaving ? t("working") : t("studioSaveDraft"),

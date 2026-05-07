@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { TranslationKey } from "../../i18n/translations";
-import { deriveStudioCurrentStep } from "../../lib/studioWorkflow";
+import type { StudioStepId } from "../../lib/studioWorkflow";
 import type { WorkspaceJobView } from "../../types";
 import { StudioActionBar } from "./StudioActionBar";
 import { StudioContextRail } from "./StudioContextRail";
@@ -10,6 +10,7 @@ import { StudioStepRail } from "./StudioStepRail";
 
 type Props = {
   job: WorkspaceJobView;
+  currentStep: StudioStepId;
   children: ReactNode;
   showTtsPlayer: boolean;
   t: (key: TranslationKey) => string;
@@ -39,6 +40,7 @@ type Props = {
 
 export function StudioWorkspaceShell({
   job,
+  currentStep,
   children,
   showTtsPlayer,
   t,
@@ -48,8 +50,6 @@ export function StudioWorkspaceShell({
   originalWaveform,
   actionBar,
 }: Props) {
-  const currentStep = deriveStudioCurrentStep(job);
-
   return (
     <section className="studio-shell-v2">
       <StudioMediaDeck

@@ -1196,6 +1196,45 @@ audio {
   gap: 12px;
 }
 
+.review-results-layout {
+  gap: 18px;
+}
+
+.review-results-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.review-range-list,
+.review-flagged-list {
+  display: grid;
+  gap: 10px;
+}
+
+.review-range-card,
+.review-flagged-card {
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  text-align: left;
+}
+
+.review-range-card {
+  cursor: pointer;
+}
+
+.review-range-card.selected {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px rgba(108, 141, 255, 0.4);
+}
+
+.review-results-actions,
+.review-results-context {
+  gap: 12px;
+}
+
 .step-two-checkpoint-card {
   background: var(--surface-subtle);
 }

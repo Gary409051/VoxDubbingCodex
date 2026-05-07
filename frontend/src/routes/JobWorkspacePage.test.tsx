@@ -390,6 +390,56 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByLabelText(/generated audio/i)).toBeInTheDocument();
   });
 
+  it("shows review results and lets the user refine or jump back when the studio workflow reaches step 5", async () => {
+    const user = userEvent.setup();
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/controlled preview/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
+    expect(await screen.findByRole("heading", { name: /segment workbench/i })).toBeInTheDocument();
+
+    window.history.pushState({}, "", "/jobs/job-1?access_token=token");
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    await user.click(await screen.findByRole("button", { name: /revisit translation/i }));
+    expect(await screen.findByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
+  });
+
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
     getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });
