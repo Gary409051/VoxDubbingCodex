@@ -25,6 +25,12 @@ from voxdubbing.application.jobs import (
     delete_account_saved_voice,
     get_credit_wallet_view,
     get_job_detail,
+    approve_workspace_transcript_review,
+    approve_workspace_translation_review,
+    approve_workspace_voice_review,
+    get_workspace_transcript_review,
+    get_workspace_translation_review,
+    get_workspace_voice_review,
     get_workspace_segment_workbench,
     get_workspace_job_settings,
     get_workspace_job_view,
@@ -37,6 +43,9 @@ from voxdubbing.application.jobs import (
     start_workspace_job_checkout,
     top_up_credit_wallet,
     complete_credit_pack_checkout,
+    save_workspace_transcript_review,
+    save_workspace_translation_review,
+    save_workspace_voice_review,
     update_account_saved_voice,
     update_account_profile,
     update_workspace_segment_review_status,
@@ -76,7 +85,10 @@ from voxdubbing.domain.contracts import (
     CreditWalletTopUpRequest,
     JobCreateRequest,
     SaveSpeakerVoiceRequest,
+    TranscriptReviewSaveRequest,
+    TranslationReviewSaveRequest,
     UpdateSavedVoiceRequest,
+    VoiceReviewSaveRequest,
     SegmentMergeRequest,
     SegmentSplitRequest,
     SegmentWorkbenchDraft,
@@ -106,7 +118,9 @@ from voxdubbing.infrastructure.models import (
     Segment,
     SegmentASR,
     SegmentAlignment,
+    SegmentExpression,
     SegmentTTS,
+    SegmentTranscriptCorrection,
     SegmentTranslation,
     Speaker,
     Task,
@@ -4285,6 +4299,537 @@ def test_workspace_segment_review_status_persists_and_flows_into_views(tmp_path)
         assert detail is not None
         reviewed_segment = next(item for item in detail.segments if item.segment_id == segment.segment_id)
         assert reviewed_segment.review_status == SegmentReviewStatus.NEEDS_WORK
+
+
+def test_transcript_review_falls_back_to_canonical_segment_values(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        speaker = Speaker(speaker_id="speaker-transcript", job_id=job.job_id, label="Speaker Transcript", metadata_json={})
+        segment = Segment(
+            segment_id="segment-transcript",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=0.0,
+            end_seconds=1.2,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentASR(segment_id=segment.segment_id, source_text="raw transcript", confidence=0.9, words_json=[]),
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="canonical corrected transcript",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = get_workspace_transcript_review(session, job.job_id)
+
+        assert review is not None
+        assert review.approved is False
+        assert review.lines[0].segment_id == segment.segment_id
+        assert review.lines[0].source_text_raw == "raw transcript"
+        assert review.lines[0].corrected_text_current == "canonical corrected transcript"
+        assert review.lines[0].draft_text == "canonical corrected transcript"
+
+
+def test_translation_review_falls_back_to_canonical_segment_values(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        speaker = Speaker(speaker_id="speaker-translation", job_id=job.job_id, label="Speaker Translation", metadata_json={})
+        segment = Segment(
+            segment_id="segment-translation",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=0.5,
+            end_seconds=1.7,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="canonical corrected translation source",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+                SegmentTranslation(
+                    segment_id=segment.segment_id,
+                    translated_text="canonical translated text",
+                    notes_json={},
+                    model_name="stub-translator",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = get_workspace_translation_review(session, job.job_id)
+
+        assert review is not None
+        assert review.approved is False
+        assert review.lines[0].segment_id == segment.segment_id
+        assert review.lines[0].corrected_text_current == "canonical corrected translation source"
+        assert review.lines[0].translated_text_current == "canonical translated text"
+        assert review.lines[0].draft_text == "canonical translated text"
+
+
+def test_voice_review_falls_back_to_expression_summary(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    expression_summary = {"emotion": "warm", "energy": "steady"}
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        speaker = Speaker(
+            speaker_id="speaker-voice",
+            job_id=job.job_id,
+            label="Speaker Voice",
+            metadata_json={"voice_assignment": {"voice_id": "voice-123"}},
+        )
+        segment = Segment(
+            segment_id="segment-voice",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=1.0,
+            end_seconds=2.4,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentExpression(
+                    segment_id=segment.segment_id,
+                    features_json=expression_summary,
+                    model_name="stub-expression",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = get_workspace_voice_review(session, job.job_id)
+
+        assert review is not None
+        assert review.approved is False
+        assert len(review.speakers) == 1
+        assert review.speakers[0].speaker_id == speaker.speaker_id
+        assert review.speakers[0].voice_assignment == {"voice_id": "voice-123"}
+        assert review.speakers[0].draft_voice_assignment == {"voice_id": "voice-123"}
+        assert review.segments[0].segment_id == segment.segment_id
+        assert review.segments[0].expression_summary_current == expression_summary
+        assert review.segments[0].draft_expression_summary == expression_summary
+
+
+def test_checkpoint_approval_defaults_to_unapproved(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+
+        transcript_review = get_workspace_transcript_review(session, job.job_id)
+        translation_review = get_workspace_translation_review(session, job.job_id)
+        voice_review = get_workspace_voice_review(session, job.job_id)
+
+        assert transcript_review is not None
+        assert translation_review is not None
+        assert voice_review is not None
+        assert transcript_review.approved is False
+        assert transcript_review.approved_at is None
+        assert translation_review.approved is False
+        assert translation_review.approved_at is None
+        assert voice_review.approved is False
+        assert voice_review.approved_at is None
+
+
+def test_get_workspace_transcript_review_returns_lines_and_drafts(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        speaker = Speaker(speaker_id="speaker-transcript-draft", job_id=job.job_id, label="Speaker Draft", metadata_json={})
+        segment = Segment(
+            segment_id="segment-transcript-draft",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={"studio_review": {"transcription": {"draft_text": "draft overlay line"}}},
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentASR(segment_id=segment.segment_id, source_text="raw transcript", confidence=0.91, words_json=[]),
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="canonical corrected transcript",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = get_workspace_transcript_review(session, job.job_id)
+
+        assert review is not None
+        assert review.lines[0].segment_id == segment.segment_id
+        assert review.lines[0].corrected_text_current == "canonical corrected transcript"
+        assert review.lines[0].draft_text == "draft overlay line"
+
+
+def test_save_workspace_transcript_review_persists_studio_review_metadata(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        segment = Segment(
+            segment_id="segment-transcript-save",
+            job_id=job.job_id,
+            speaker_id=None,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                segment,
+                SegmentASR(segment_id=segment.segment_id, source_text="raw transcript", confidence=0.95, words_json=[]),
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="canonical corrected transcript",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = save_workspace_transcript_review(
+            session,
+            job.job_id,
+            TranscriptReviewSaveRequest(lines=[{"segment_id": segment.segment_id, "draft_text": "saved draft line"}]),
+        )
+
+        assert review is not None
+        assert review.lines[0].draft_text == "saved draft line"
+        refreshed_segment = session.get(Segment, segment.segment_id)
+        assert refreshed_segment is not None
+        assert refreshed_segment.metadata_json["studio_review"]["transcription"]["draft_text"] == "saved draft line"
+
+
+def test_approve_workspace_transcript_review_marks_checkpoint_state(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+
+        approval = approve_workspace_transcript_review(session, job.job_id)
+
+        assert approval is not None
+        assert approval.approved is True
+        refreshed_job = session.get(Job, job.job_id)
+        assert refreshed_job is not None
+        checkpoint_state = refreshed_job.presentation_state.metadata_json["studio_checkpoint_state"]["transcription"]
+        assert checkpoint_state["approved"] is True
+        assert checkpoint_state["approved_at"]
+
+
+def test_save_workspace_translation_review_persists_studio_review_metadata(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        segment = Segment(
+            segment_id="segment-translation-save",
+            job_id=job.job_id,
+            speaker_id=None,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                segment,
+                SegmentTranscriptCorrection(
+                    segment_id=segment.segment_id,
+                    corrected_text="canonical corrected source",
+                    notes_json={},
+                    model_name="stub-corrector",
+                ),
+                SegmentTranslation(
+                    segment_id=segment.segment_id,
+                    translated_text="canonical translated text",
+                    notes_json={},
+                    model_name="stub-translator",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = save_workspace_translation_review(
+            session,
+            job.job_id,
+            TranslationReviewSaveRequest(lines=[{"segment_id": segment.segment_id, "draft_text": "saved translation"}]),
+        )
+
+        assert review is not None
+        assert review.lines[0].draft_text == "saved translation"
+        refreshed_segment = session.get(Segment, segment.segment_id)
+        assert refreshed_segment is not None
+        assert refreshed_segment.metadata_json["studio_review"]["translation"]["draft_text"] == "saved translation"
+
+
+def test_approve_workspace_translation_review_marks_checkpoint_state(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+
+        approval = approve_workspace_translation_review(session, job.job_id)
+
+        assert approval is not None
+        assert approval.approved is True
+        refreshed_job = session.get(Job, job.job_id)
+        assert refreshed_job is not None
+        checkpoint_state = refreshed_job.presentation_state.metadata_json["studio_checkpoint_state"]["translation"]
+        assert checkpoint_state["approved"] is True
+        assert checkpoint_state["approved_at"]
+
+
+def test_save_workspace_voice_review_persists_speaker_and_segment_drafts(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        speaker = Speaker(
+            speaker_id="speaker-voice-save",
+            job_id=job.job_id,
+            label="Speaker Voice Save",
+            metadata_json={"voice_assignment": {"voice_id": "voice-123"}},
+        )
+        segment = Segment(
+            segment_id="segment-voice-save",
+            job_id=job.job_id,
+            speaker_id=speaker.speaker_id,
+            start_seconds=0.0,
+            end_seconds=1.0,
+            overlap=False,
+            status=ProcessingStatus.DONE.value,
+            metadata_json={},
+        )
+        session.add_all(
+            [
+                speaker,
+                segment,
+                SegmentExpression(
+                    segment_id=segment.segment_id,
+                    features_json={"emotion": "warm"},
+                    model_name="stub-expression",
+                ),
+            ]
+        )
+        session.commit()
+
+        review = save_workspace_voice_review(
+            session,
+            job.job_id,
+            VoiceReviewSaveRequest(
+                speakers=[{"speaker_id": speaker.speaker_id, "draft_voice_assignment": {"voice_id": "voice-999"}}],
+                segments=[{"segment_id": segment.segment_id, "draft_expression_summary": {"emotion": "intense"}}],
+            ),
+        )
+
+        assert review is not None
+        assert review.speakers[0].draft_voice_assignment == {"voice_id": "voice-999"}
+        assert review.segments[0].draft_expression_summary == {"emotion": "intense"}
+        refreshed_segment = session.get(Segment, segment.segment_id)
+        assert refreshed_segment is not None
+        assert refreshed_segment.metadata_json["studio_review"]["voice"]["draft_voice_assignment"] == {"voice_id": "voice-999"}
+        assert refreshed_segment.metadata_json["studio_review"]["voice"]["draft_expression_summary"] == {"emotion": "intense"}
+
+
+def test_approve_workspace_voice_review_marks_checkpoint_state(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+
+        approval = approve_workspace_voice_review(session, job.job_id)
+
+        assert approval is not None
+        assert approval.approved is True
+        refreshed_job = session.get(Job, job.job_id)
+        assert refreshed_job is not None
+        checkpoint_state = refreshed_job.presentation_state.metadata_json["studio_checkpoint_state"]["voice"]
+        assert checkpoint_state["approved"] is True
+        assert checkpoint_state["approved_at"]
 
 
 def test_split_workspace_segment_creates_new_segment_and_queues_asr(tmp_path):

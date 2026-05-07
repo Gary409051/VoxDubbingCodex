@@ -199,6 +199,116 @@ export interface WorkspaceJobSettings {
   keep_original_segment_ids: string[];
 }
 
+export interface TranscriptReviewLineView {
+  segment_id: string;
+  speaker_id: string | null;
+  speaker_label: string | null;
+  start_seconds: number;
+  end_seconds: number;
+  source_text_raw: string | null;
+  corrected_text_current: string | null;
+  draft_text: string | null;
+}
+
+export interface TranscriptReviewView {
+  job_id: string;
+  checkpoint: "transcription" | string;
+  approved: boolean;
+  approved_at: string | null;
+  lines: TranscriptReviewLineView[];
+}
+
+export interface TranscriptReviewSaveRequest {
+  lines: Array<{
+    segment_id: string;
+    draft_text: string;
+  }>;
+}
+
+export interface TranscriptReviewApproveResponse {
+  job_id: string;
+  checkpoint: "transcription" | string;
+  approved: boolean;
+  approved_at: string;
+}
+
+export interface TranslationReviewLineView {
+  segment_id: string;
+  speaker_id: string | null;
+  speaker_label: string | null;
+  start_seconds: number;
+  end_seconds: number;
+  corrected_text_current: string | null;
+  translated_text_current: string | null;
+  draft_text: string | null;
+}
+
+export interface TranslationReviewView {
+  job_id: string;
+  checkpoint: "translation" | string;
+  approved: boolean;
+  approved_at: string | null;
+  lines: TranslationReviewLineView[];
+}
+
+export interface TranslationReviewSaveRequest {
+  lines: Array<{
+    segment_id: string;
+    draft_text: string;
+  }>;
+}
+
+export interface TranslationReviewApproveResponse {
+  job_id: string;
+  checkpoint: "translation" | string;
+  approved: boolean;
+  approved_at: string;
+}
+
+export interface VoiceReviewSpeakerView {
+  speaker_id: string;
+  label: string;
+  voice_assignment: Record<string, unknown> | null;
+  draft_voice_assignment: Record<string, unknown> | null;
+}
+
+export interface VoiceReviewSegmentView {
+  segment_id: string;
+  speaker_id: string | null;
+  speaker_label: string | null;
+  start_seconds: number;
+  end_seconds: number;
+  expression_summary_current: Record<string, unknown> | null;
+  draft_expression_summary: Record<string, unknown> | null;
+}
+
+export interface VoiceReviewView {
+  job_id: string;
+  checkpoint: "voice" | string;
+  approved: boolean;
+  approved_at: string | null;
+  speakers: VoiceReviewSpeakerView[];
+  segments: VoiceReviewSegmentView[];
+}
+
+export interface VoiceReviewSaveRequest {
+  speakers: Array<{
+    speaker_id: string;
+    draft_voice_assignment: Record<string, unknown>;
+  }>;
+  segments: Array<{
+    segment_id: string;
+    draft_expression_summary: Record<string, unknown>;
+  }>;
+}
+
+export interface VoiceReviewApproveResponse {
+  job_id: string;
+  checkpoint: "voice" | string;
+  approved: boolean;
+  approved_at: string;
+}
+
 export interface SegmentWorkbenchDraft {
   corrected_text: string;
   translated_text: string;

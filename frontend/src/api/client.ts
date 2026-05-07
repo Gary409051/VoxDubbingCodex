@@ -12,6 +12,15 @@ import type {
   DiarizationPreview,
   DiarizationReviewUpdate,
   JobDetail,
+  TranscriptReviewApproveResponse,
+  TranscriptReviewSaveRequest,
+  TranscriptReviewView,
+  TranslationReviewApproveResponse,
+  TranslationReviewSaveRequest,
+  TranslationReviewView,
+  VoiceReviewApproveResponse,
+  VoiceReviewSaveRequest,
+  VoiceReviewView,
   WorkspaceCheckoutView,
   SegmentWorkbenchDraft,
   SegmentReviewStatusUpdate,
@@ -476,6 +485,156 @@ export async function resetRecommendedVoiceToWorkspaceSpeaker(
   );
   if (!response.ok) {
     throw new Error(`Failed to reset speaker voice to recommended default (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function getWorkspaceTranscriptReview(
+  jobId: string,
+  accessToken?: string | null,
+): Promise<TranscriptReviewView> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/transcription/review`, accessToken).toString(),
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load transcript review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function saveWorkspaceTranscriptReview(
+  jobId: string,
+  review: TranscriptReviewSaveRequest,
+  accessToken?: string | null,
+): Promise<TranscriptReviewView> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/transcription/review`, accessToken).toString(),
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(review),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to save transcript review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function approveWorkspaceTranscriptReview(
+  jobId: string,
+  accessToken?: string | null,
+): Promise<TranscriptReviewApproveResponse> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/transcription/review/approve`, accessToken).toString(),
+    {
+      method: "POST",
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to approve transcript review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function getWorkspaceTranslationReview(
+  jobId: string,
+  accessToken?: string | null,
+): Promise<TranslationReviewView> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/translation/review`, accessToken).toString(),
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load translation review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function saveWorkspaceTranslationReview(
+  jobId: string,
+  review: TranslationReviewSaveRequest,
+  accessToken?: string | null,
+): Promise<TranslationReviewView> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/translation/review`, accessToken).toString(),
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(review),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to save translation review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function approveWorkspaceTranslationReview(
+  jobId: string,
+  accessToken?: string | null,
+): Promise<TranslationReviewApproveResponse> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/translation/review/approve`, accessToken).toString(),
+    {
+      method: "POST",
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to approve translation review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function getWorkspaceVoiceReview(
+  jobId: string,
+  accessToken?: string | null,
+): Promise<VoiceReviewView> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/voice/review`, accessToken).toString(),
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load voice review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function saveWorkspaceVoiceReview(
+  jobId: string,
+  review: VoiceReviewSaveRequest,
+  accessToken?: string | null,
+): Promise<VoiceReviewView> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/voice/review`, accessToken).toString(),
+    {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(review),
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to save voice review (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function approveWorkspaceVoiceReview(
+  jobId: string,
+  accessToken?: string | null,
+): Promise<VoiceReviewApproveResponse> {
+  const response = await fetch(
+    withAccessToken(`/workspace/jobs/${jobId}/voice/review/approve`, accessToken).toString(),
+    {
+      method: "POST",
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to approve voice review (${response.status})`);
   }
   return response.json();
 }

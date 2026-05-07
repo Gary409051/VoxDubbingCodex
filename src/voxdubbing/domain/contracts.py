@@ -396,6 +396,124 @@ class SegmentEditResponse(BaseModel):
     message: str = ""
 
 
+class TranscriptReviewLineView(BaseModel):
+    segment_id: str
+    speaker_id: str | None = None
+    speaker_label: str | None = None
+    start_seconds: float
+    end_seconds: float
+    source_text_raw: str | None = None
+    corrected_text_current: str | None = None
+    draft_text: str | None = None
+
+
+class TranscriptReviewView(BaseModel):
+    job_id: str
+    checkpoint: str = "transcription"
+    approved: bool = False
+    approved_at: datetime | None = None
+    lines: list[TranscriptReviewLineView] = Field(default_factory=list)
+
+
+class TranscriptReviewSaveItem(BaseModel):
+    segment_id: str
+    draft_text: str = ""
+
+
+class TranscriptReviewSaveRequest(BaseModel):
+    lines: list[TranscriptReviewSaveItem] = Field(default_factory=list)
+
+
+class TranscriptReviewApproveResponse(BaseModel):
+    job_id: str
+    checkpoint: str = "transcription"
+    approved: bool = True
+    approved_at: datetime
+
+
+class TranslationReviewLineView(BaseModel):
+    segment_id: str
+    speaker_id: str | None = None
+    speaker_label: str | None = None
+    start_seconds: float
+    end_seconds: float
+    corrected_text_current: str | None = None
+    translated_text_current: str | None = None
+    draft_text: str | None = None
+
+
+class TranslationReviewView(BaseModel):
+    job_id: str
+    checkpoint: str = "translation"
+    approved: bool = False
+    approved_at: datetime | None = None
+    lines: list[TranslationReviewLineView] = Field(default_factory=list)
+
+
+class TranslationReviewSaveItem(BaseModel):
+    segment_id: str
+    draft_text: str = ""
+
+
+class TranslationReviewSaveRequest(BaseModel):
+    lines: list[TranslationReviewSaveItem] = Field(default_factory=list)
+
+
+class TranslationReviewApproveResponse(BaseModel):
+    job_id: str
+    checkpoint: str = "translation"
+    approved: bool = True
+    approved_at: datetime
+
+
+class VoiceReviewSpeakerView(BaseModel):
+    speaker_id: str
+    label: str
+    voice_assignment: dict[str, Any] | None = None
+    draft_voice_assignment: dict[str, Any] | None = None
+
+
+class VoiceReviewSegmentView(BaseModel):
+    segment_id: str
+    speaker_id: str | None = None
+    speaker_label: str | None = None
+    start_seconds: float
+    end_seconds: float
+    expression_summary_current: dict[str, Any] | None = None
+    draft_expression_summary: dict[str, Any] | None = None
+
+
+class VoiceReviewView(BaseModel):
+    job_id: str
+    checkpoint: str = "voice"
+    approved: bool = False
+    approved_at: datetime | None = None
+    speakers: list[VoiceReviewSpeakerView] = Field(default_factory=list)
+    segments: list[VoiceReviewSegmentView] = Field(default_factory=list)
+
+
+class VoiceReviewSpeakerSaveItem(BaseModel):
+    speaker_id: str
+    draft_voice_assignment: dict[str, Any] = Field(default_factory=dict)
+
+
+class VoiceReviewSegmentSaveItem(BaseModel):
+    segment_id: str
+    draft_expression_summary: dict[str, Any] = Field(default_factory=dict)
+
+
+class VoiceReviewSaveRequest(BaseModel):
+    speakers: list[VoiceReviewSpeakerSaveItem] = Field(default_factory=list)
+    segments: list[VoiceReviewSegmentSaveItem] = Field(default_factory=list)
+
+
+class VoiceReviewApproveResponse(BaseModel):
+    job_id: str
+    checkpoint: str = "voice"
+    approved: bool = True
+    approved_at: datetime
+
+
 class EventEnvelope(BaseModel):
     event_id: str
     event_type: str

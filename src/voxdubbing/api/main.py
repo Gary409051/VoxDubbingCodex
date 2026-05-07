@@ -29,9 +29,16 @@ from voxdubbing.application.jobs import (
     get_current_credit_pack_checkout,
     get_credit_wallet_view,
     get_job_detail,
+    approve_workspace_transcript_review,
+    approve_workspace_translation_review,
+    approve_workspace_voice_review,
+    get_workspace_transcript_review,
+    save_workspace_transcript_review,
     get_workspace_segment_workbench,
     get_workspace_job_settings,
     get_workspace_job_view,
+    get_workspace_translation_review,
+    get_workspace_voice_review,
     list_credit_packs,
     merge_workspace_segment,
     regenerate_workspace_segment,
@@ -45,6 +52,8 @@ from voxdubbing.application.jobs import (
     update_workspace_segment_review_status,
     update_workspace_segment_workbench_draft,
     update_workspace_job_settings,
+    save_workspace_translation_review,
+    save_workspace_voice_review,
 )
 from voxdubbing.domain.contracts import (
     ApplySpeakerVoiceResponse,
@@ -73,7 +82,16 @@ from voxdubbing.domain.contracts import (
     SegmentWorkbenchView,
     SaveSpeakerVoiceRequest,
     SavedVoiceView,
+    TranscriptReviewApproveResponse,
+    TranscriptReviewSaveRequest,
+    TranscriptReviewView,
+    TranslationReviewApproveResponse,
+    TranslationReviewSaveRequest,
+    TranslationReviewView,
     UpdateSavedVoiceRequest,
+    VoiceReviewApproveResponse,
+    VoiceReviewSaveRequest,
+    VoiceReviewView,
     WorkspaceCheckoutView,
     WorkspaceJobSettings,
     WorkspaceJobView,
@@ -250,6 +268,117 @@ def get_workspace_job_detail_endpoint(job_id: str, access_token: str | None = No
         if detail is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return detail
+
+
+@app.get("/workspace/jobs/{job_id}/transcription/review", response_model=TranscriptReviewView)
+def get_workspace_transcript_review_endpoint(job_id: str, access_token: str | None = None) -> TranscriptReviewView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        review = get_workspace_transcript_review(session, job_id)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Transcript review not found")
+        return review
+
+
+@app.put("/workspace/jobs/{job_id}/transcription/review", response_model=TranscriptReviewView)
+def save_workspace_transcript_review_endpoint(
+    job_id: str,
+    review_update: TranscriptReviewSaveRequest = Body(...),
+    access_token: str | None = None,
+) -> TranscriptReviewView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        review = save_workspace_transcript_review(session, job_id, review_update)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Transcript review not found")
+        return review
+
+
+@app.post("/workspace/jobs/{job_id}/transcription/review/approve", response_model=TranscriptReviewApproveResponse)
+def approve_workspace_transcript_review_endpoint(
+    job_id: str,
+    access_token: str | None = None,
+) -> TranscriptReviewApproveResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        response = approve_workspace_transcript_review(session, job_id)
+        if response is None:
+            raise HTTPException(status_code=404, detail="Transcript review not found")
+        return response
+
+
+@app.get("/workspace/jobs/{job_id}/translation/review", response_model=TranslationReviewView)
+def get_workspace_translation_review_endpoint(job_id: str, access_token: str | None = None) -> TranslationReviewView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        review = get_workspace_translation_review(session, job_id)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Translation review not found")
+        return review
+
+
+@app.put("/workspace/jobs/{job_id}/translation/review", response_model=TranslationReviewView)
+def save_workspace_translation_review_endpoint(
+    job_id: str,
+    review_update: TranslationReviewSaveRequest = Body(...),
+    access_token: str | None = None,
+) -> TranslationReviewView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        review = save_workspace_translation_review(session, job_id, review_update)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Translation review not found")
+        return review
+
+
+@app.post("/workspace/jobs/{job_id}/translation/review/approve", response_model=TranslationReviewApproveResponse)
+def approve_workspace_translation_review_endpoint(
+    job_id: str,
+    access_token: str | None = None,
+) -> TranslationReviewApproveResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        response = approve_workspace_translation_review(session, job_id)
+        if response is None:
+            raise HTTPException(status_code=404, detail="Translation review not found")
+        return response
+
+
+@app.get("/workspace/jobs/{job_id}/voice/review", response_model=VoiceReviewView)
+def get_workspace_voice_review_endpoint(job_id: str, access_token: str | None = None) -> VoiceReviewView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        review = get_workspace_voice_review(session, job_id)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Voice review not found")
+        return review
+
+
+@app.put("/workspace/jobs/{job_id}/voice/review", response_model=VoiceReviewView)
+def save_workspace_voice_review_endpoint(
+    job_id: str,
+    review_update: VoiceReviewSaveRequest = Body(...),
+    access_token: str | None = None,
+) -> VoiceReviewView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        review = save_workspace_voice_review(session, job_id, review_update)
+        if review is None:
+            raise HTTPException(status_code=404, detail="Voice review not found")
+        return review
+
+
+@app.post("/workspace/jobs/{job_id}/voice/review/approve", response_model=VoiceReviewApproveResponse)
+def approve_workspace_voice_review_endpoint(
+    job_id: str,
+    access_token: str | None = None,
+) -> VoiceReviewApproveResponse:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        response = approve_workspace_voice_review(session, job_id)
+        if response is None:
+            raise HTTPException(status_code=404, detail="Voice review not found")
+        return response
 
 
 @app.get("/workspace/jobs/{job_id}/assets/{asset_id}")

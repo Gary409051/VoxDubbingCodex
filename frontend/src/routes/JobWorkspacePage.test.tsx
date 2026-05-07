@@ -18,6 +18,9 @@ const {
   getWorkspaceJobDetailMock,
   getWorkspaceJobMock,
   getWorkspaceJobSettingsMock,
+  getWorkspaceTranscriptReviewMock,
+  getWorkspaceTranslationReviewMock,
+  getWorkspaceVoiceReviewMock,
   getWorkspaceSegmentWorkbenchMock,
   listCreditPacksMock,
   mergeWorkspaceSegmentMock,
@@ -27,6 +30,12 @@ const {
   splitWorkspaceSegmentMock,
   startCreditPackCheckoutMock,
   startWorkspaceCheckoutMock,
+  approveWorkspaceTranscriptReviewMock,
+  approveWorkspaceTranslationReviewMock,
+  approveWorkspaceVoiceReviewMock,
+  saveWorkspaceTranscriptReviewMock,
+  saveWorkspaceTranslationReviewMock,
+  saveWorkspaceVoiceReviewMock,
   updateWorkspaceDiarizationReviewMock,
   updateWorkspaceJobSettingsMock,
   updateWorkspaceSegmentReviewStatusMock,
@@ -45,6 +54,9 @@ const {
   getWorkspaceJobDetailMock: vi.fn(),
   getWorkspaceJobMock: vi.fn(),
   getWorkspaceJobSettingsMock: vi.fn(),
+  getWorkspaceTranscriptReviewMock: vi.fn(),
+  getWorkspaceTranslationReviewMock: vi.fn(),
+  getWorkspaceVoiceReviewMock: vi.fn(),
   getWorkspaceSegmentWorkbenchMock: vi.fn(),
   listCreditPacksMock: vi.fn(),
   mergeWorkspaceSegmentMock: vi.fn(),
@@ -54,6 +66,12 @@ const {
   splitWorkspaceSegmentMock: vi.fn(),
   startCreditPackCheckoutMock: vi.fn(),
   startWorkspaceCheckoutMock: vi.fn(),
+  approveWorkspaceTranscriptReviewMock: vi.fn(),
+  approveWorkspaceTranslationReviewMock: vi.fn(),
+  approveWorkspaceVoiceReviewMock: vi.fn(),
+  saveWorkspaceTranscriptReviewMock: vi.fn(),
+  saveWorkspaceTranslationReviewMock: vi.fn(),
+  saveWorkspaceVoiceReviewMock: vi.fn(),
   updateWorkspaceDiarizationReviewMock: vi.fn(),
   updateWorkspaceJobSettingsMock: vi.fn(),
   updateWorkspaceSegmentReviewStatusMock: vi.fn(),
@@ -74,6 +92,9 @@ vi.mock("../api/client", () => ({
   getWorkspaceJob: getWorkspaceJobMock,
   getWorkspaceJobDetail: getWorkspaceJobDetailMock,
   getWorkspaceJobSettings: getWorkspaceJobSettingsMock,
+  getWorkspaceTranscriptReview: getWorkspaceTranscriptReviewMock,
+  getWorkspaceTranslationReview: getWorkspaceTranslationReviewMock,
+  getWorkspaceVoiceReview: getWorkspaceVoiceReviewMock,
   getWorkspaceSegmentWorkbench: getWorkspaceSegmentWorkbenchMock,
   listCreditPacks: listCreditPacksMock,
   mergeWorkspaceSegment: mergeWorkspaceSegmentMock,
@@ -83,6 +104,12 @@ vi.mock("../api/client", () => ({
   splitWorkspaceSegment: splitWorkspaceSegmentMock,
   startCreditPackCheckout: startCreditPackCheckoutMock,
   startWorkspaceCheckout: startWorkspaceCheckoutMock,
+  approveWorkspaceTranscriptReview: approveWorkspaceTranscriptReviewMock,
+  approveWorkspaceTranslationReview: approveWorkspaceTranslationReviewMock,
+  approveWorkspaceVoiceReview: approveWorkspaceVoiceReviewMock,
+  saveWorkspaceTranscriptReview: saveWorkspaceTranscriptReviewMock,
+  saveWorkspaceTranslationReview: saveWorkspaceTranslationReviewMock,
+  saveWorkspaceVoiceReview: saveWorkspaceVoiceReviewMock,
   updateWorkspaceDiarizationReview: updateWorkspaceDiarizationReviewMock,
   updateWorkspaceJobSettings: updateWorkspaceJobSettingsMock,
   updateWorkspaceSegmentReviewStatus: updateWorkspaceSegmentReviewStatusMock,
@@ -235,6 +262,105 @@ const baseWorkbench = {
   history: [],
 };
 
+const baseTranscriptReview = {
+  job_id: "job-1",
+  checkpoint: "transcription",
+  approved: false,
+  approved_at: null,
+  lines: [
+    {
+      segment_id: "seg-1",
+      speaker_id: "spk-1",
+      speaker_label: "Speaker 1",
+      start_seconds: 0,
+      end_seconds: 4,
+      source_text_raw: "Hello there",
+      corrected_text_current: "Hello there",
+      draft_text: "Hello there",
+    },
+    {
+      segment_id: "seg-2",
+      speaker_id: "spk-2",
+      speaker_label: "Speaker 2",
+      start_seconds: 4,
+      end_seconds: 8,
+      source_text_raw: "How are you",
+      corrected_text_current: "How are you",
+      draft_text: "How are you",
+    },
+  ],
+};
+
+const baseTranslationReview = {
+  job_id: "job-1",
+  checkpoint: "translation",
+  approved: false,
+  approved_at: null,
+  lines: [
+    {
+      segment_id: "seg-1",
+      speaker_id: "spk-1",
+      speaker_label: "Speaker 1",
+      start_seconds: 0,
+      end_seconds: 4,
+      corrected_text_current: "Hello there",
+      translated_text_current: "Bonjour",
+      draft_text: "Bonjour",
+    },
+    {
+      segment_id: "seg-2",
+      speaker_id: "spk-2",
+      speaker_label: "Speaker 2",
+      start_seconds: 4,
+      end_seconds: 8,
+      corrected_text_current: "How are you",
+      translated_text_current: "Comment ca va",
+      draft_text: "Comment ca va",
+    },
+  ],
+};
+
+const baseVoiceReview = {
+  job_id: "job-1",
+  checkpoint: "voice",
+  approved: false,
+  approved_at: null,
+  speakers: [
+    {
+      speaker_id: "spk-1",
+      label: "Speaker 1",
+      voice_assignment: { assignment_strategy: "canonical-speaker-hints", fish_model_title: "French lead" },
+      draft_voice_assignment: { assignment_strategy: "canonical-speaker-hints", fish_model_title: "French lead" },
+    },
+    {
+      speaker_id: "spk-2",
+      label: "Speaker 2",
+      voice_assignment: { assignment_strategy: "canonical-speaker-hints", fish_model_title: "French support" },
+      draft_voice_assignment: { assignment_strategy: "canonical-speaker-hints", fish_model_title: "French support" },
+    },
+  ],
+  segments: [
+    {
+      segment_id: "seg-1",
+      speaker_id: "spk-1",
+      speaker_label: "Speaker 1",
+      start_seconds: 0,
+      end_seconds: 4,
+      expression_summary_current: { emotion_hint: "warm", tone_hint: "steady" },
+      draft_expression_summary: { emotion_hint: "warm", tone_hint: "steady" },
+    },
+    {
+      segment_id: "seg-2",
+      speaker_id: "spk-2",
+      speaker_label: "Speaker 2",
+      start_seconds: 4,
+      end_seconds: 8,
+      expression_summary_current: { emotion_hint: "bright", tone_hint: "light" },
+      draft_expression_summary: { emotion_hint: "bright", tone_hint: "light" },
+    },
+  ],
+};
+
 const baseDiarizationPreview = {
   job_id: "job-1",
   origin: "pipeline",
@@ -294,7 +420,37 @@ describe("JobWorkspacePage", () => {
     getWorkspaceJobDetailMock.mockResolvedValue(baseJobDetail);
     getWorkspaceDiarizationPreviewMock.mockResolvedValue(baseDiarizationPreview);
     getWorkspaceDiarizationReviewMock.mockResolvedValue(baseDiarizationPreview.review);
+    getWorkspaceTranscriptReviewMock.mockResolvedValue(baseTranscriptReview);
+    getWorkspaceTranslationReviewMock.mockResolvedValue(baseTranslationReview);
+    getWorkspaceVoiceReviewMock.mockResolvedValue(baseVoiceReview);
     getWorkspaceSegmentWorkbenchMock.mockResolvedValue(baseWorkbench);
+    saveWorkspaceTranscriptReviewMock.mockImplementation(async (_jobId, review) => ({
+      ...baseTranscriptReview,
+      lines: baseTranscriptReview.lines.map((line) =>
+        line.segment_id === review.lines[0]?.segment_id
+          ? { ...line, draft_text: review.lines[0]?.draft_text ?? line.draft_text }
+          : line,
+      ),
+    }));
+    saveWorkspaceTranslationReviewMock.mockImplementation(async (_jobId, review) => ({
+      ...baseTranslationReview,
+      lines: baseTranslationReview.lines.map((line) =>
+        line.segment_id === review.lines[0]?.segment_id
+          ? { ...line, draft_text: review.lines[0]?.draft_text ?? line.draft_text }
+          : line,
+      ),
+    }));
+    saveWorkspaceVoiceReviewMock.mockImplementation(async (_jobId, review) => ({
+      ...baseVoiceReview,
+      segments: baseVoiceReview.segments.map((segment) =>
+        segment.segment_id === review.segments[0]?.segment_id
+          ? { ...segment, draft_expression_summary: review.segments[0]?.draft_expression_summary ?? segment.draft_expression_summary }
+          : segment,
+      ),
+    }));
+    approveWorkspaceTranscriptReviewMock.mockResolvedValue({ job_id: "job-1", checkpoint: "transcription", approved: true, approved_at: "2026-05-07T01:00:00Z" });
+    approveWorkspaceTranslationReviewMock.mockResolvedValue({ job_id: "job-1", checkpoint: "translation", approved: true, approved_at: "2026-05-07T01:00:00Z" });
+    approveWorkspaceVoiceReviewMock.mockResolvedValue({ job_id: "job-1", checkpoint: "voice", approved: true, approved_at: "2026-05-07T01:00:00Z" });
 
     listCreditPacksMock.mockResolvedValue([]);
     getCreditWalletMock.mockResolvedValue(null);

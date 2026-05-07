@@ -15,9 +15,18 @@ import {
   listCreditPacks,
   applyWorkspaceSegmentToFinalMix,
   completeWorkspaceCheckout,
+  approveWorkspaceTranscriptReview,
+  approveWorkspaceTranslationReview,
+  approveWorkspaceVoiceReview,
+  getWorkspaceTranscriptReview,
+  getWorkspaceTranslationReview,
+  getWorkspaceVoiceReview,
   getWorkspaceSegmentWorkbench,
   mergeWorkspaceSegment,
   regenerateWorkspaceSegment,
+  saveWorkspaceTranscriptReview,
+  saveWorkspaceTranslationReview,
+  saveWorkspaceVoiceReview,
   saveWorkspaceSpeakerVoice,
   resetRecommendedVoiceToWorkspaceSpeaker,
   splitWorkspaceSegment,
@@ -71,6 +80,9 @@ import type {
   SavedVoiceView,
   SegmentWorkbenchHistoryEntry,
   SegmentWorkbenchView,
+  TranscriptReviewView,
+  TranslationReviewView,
+  VoiceReviewView,
   WorkspaceJobSettings,
   WorkspaceJobView,
 } from "../types";
@@ -282,13 +294,13 @@ export function JobWorkspacePage() {
   const [stepOneSaving, setStepOneSaving] = useState(false);
   const [stepFourDraft, setStepFourDraft] = useState<StepFourDraft | null>(null);
   const [stepFourSaving, setStepFourSaving] = useState(false);
-  const [stepFourWorkbench, setStepFourWorkbench] = useState<SegmentWorkbenchView | null>(null);
+  const [voiceReview, setVoiceReview] = useState<VoiceReviewView | null>(null);
   const [stepThreeDraft, setStepThreeDraft] = useState<StepThreeDraft | null>(null);
   const [stepThreeSaving, setStepThreeSaving] = useState(false);
-  const [stepThreeWorkbench, setStepThreeWorkbench] = useState<SegmentWorkbenchView | null>(null);
+  const [translationReview, setTranslationReview] = useState<TranslationReviewView | null>(null);
   const [stepTwoDraft, setStepTwoDraft] = useState<StepTwoDraft | null>(null);
   const [stepTwoSaving, setStepTwoSaving] = useState(false);
-  const [stepTwoWorkbench, setStepTwoWorkbench] = useState<SegmentWorkbenchView | null>(null);
+  const [transcriptReview, setTranscriptReview] = useState<TranscriptReviewView | null>(null);
   const [playbackRange, setPlaybackRange] = useState({ start: 0, end: 0 });
   const [selectedStepOneSpeakerId, setSelectedStepOneSpeakerId] = useState<string | null>(null);
   const [selectedStepOneSegmentId, setSelectedStepOneSegmentId] = useState<string | null>(null);
@@ -675,33 +687,32 @@ export function JobWorkspacePage() {
   useEffect(() => {
     let cancelled = false;
 
-    const loadStepTwoWorkbench = async () => {
-      if (currentStudioStep !== "transcription" || !selectedStepTwoSegmentId) {
-        setStepTwoWorkbench(null);
+    const loadTranscriptReview = async () => {
+      if (currentStudioStep !== "transcription") {
+        setTranscriptReview(null);
         return;
       }
 
       try {
-        const nextWorkbench = await getWorkspaceSegmentWorkbench(jobId, selectedStepTwoSegmentId, accessToken);
+        const nextReview = await getWorkspaceTranscriptReview(jobId, accessToken);
         if (cancelled) {
           return;
         }
 
-        setStepTwoWorkbench(nextWorkbench);
+        setTranscriptReview(nextReview);
         setStepTwoDraft((current) => {
           if (!current) return current;
-          const persistedText =
-            nextWorkbench.draft.corrected_text.trim()
-            || nextWorkbench.corrected_text_current?.trim()
-            || current.rows.find((row) => row.segmentId === selectedStepTwoSegmentId)?.displayText
-            || "";
+          const rows = current.rows.map((row) => {
+            const reviewLine = nextReview.lines.find((line) => line.segment_id === row.segmentId);
+            return reviewLine ? { ...row, displayText: reviewLine.draft_text ?? row.displayText } : row;
+          });
+          const selectedSegmentId = selectedStepTwoSegmentId ?? rows[0]?.segmentId ?? null;
+          const selectedRow = rows.find((row) => row.segmentId === selectedSegmentId) ?? rows[0] ?? null;
           return {
             ...current,
-            rows: current.rows.map((row) =>
-              row.segmentId === selectedStepTwoSegmentId ? { ...row, displayText: persistedText } : row,
-            ),
-            selectedSegmentId: selectedStepTwoSegmentId,
-            editorText: persistedText,
+            rows,
+            selectedSegmentId,
+            editorText: selectedRow?.displayText ?? "",
             isDirty: false,
           };
         });
@@ -712,7 +723,7 @@ export function JobWorkspacePage() {
       }
     };
 
-    void loadStepTwoWorkbench();
+    void loadTranscriptReview();
     return () => {
       cancelled = true;
     };
@@ -721,33 +732,32 @@ export function JobWorkspacePage() {
   useEffect(() => {
     let cancelled = false;
 
-    const loadStepThreeWorkbench = async () => {
-      if (currentStudioStep !== "translation" || !selectedStepThreeSegmentId) {
-        setStepThreeWorkbench(null);
+    const loadTranslationReview = async () => {
+      if (currentStudioStep !== "translation") {
+        setTranslationReview(null);
         return;
       }
 
       try {
-        const nextWorkbench = await getWorkspaceSegmentWorkbench(jobId, selectedStepThreeSegmentId, accessToken);
+        const nextReview = await getWorkspaceTranslationReview(jobId, accessToken);
         if (cancelled) {
           return;
         }
 
-        setStepThreeWorkbench(nextWorkbench);
+        setTranslationReview(nextReview);
         setStepThreeDraft((current) => {
           if (!current) return current;
-          const persistedText =
-            nextWorkbench.draft.translated_text.trim()
-            || nextWorkbench.translated_text_current?.trim()
-            || current.rows.find((row) => row.segmentId === selectedStepThreeSegmentId)?.displayText
-            || "";
+          const rows = current.rows.map((row) => {
+            const reviewLine = nextReview.lines.find((line) => line.segment_id === row.segmentId);
+            return reviewLine ? { ...row, displayText: reviewLine.draft_text ?? row.displayText } : row;
+          });
+          const selectedSegmentId = selectedStepThreeSegmentId ?? rows[0]?.segmentId ?? null;
+          const selectedRow = rows.find((row) => row.segmentId === selectedSegmentId) ?? rows[0] ?? null;
           return {
             ...current,
-            rows: current.rows.map((row) =>
-              row.segmentId === selectedStepThreeSegmentId ? { ...row, displayText: persistedText } : row,
-            ),
-            selectedSegmentId: selectedStepThreeSegmentId,
-            editorText: persistedText,
+            rows,
+            selectedSegmentId,
+            editorText: selectedRow?.displayText ?? "",
             isDirty: false,
           };
         });
@@ -758,7 +768,7 @@ export function JobWorkspacePage() {
       }
     };
 
-    void loadStepThreeWorkbench();
+    void loadTranslationReview();
     return () => {
       cancelled = true;
     };
@@ -767,44 +777,40 @@ export function JobWorkspacePage() {
   useEffect(() => {
     let cancelled = false;
 
-    const loadStepFourWorkbench = async () => {
-      if (currentStudioStep !== "voices" || !selectedStepFourSegmentId) {
-        setStepFourWorkbench(null);
+    const loadVoiceReview = async () => {
+      if (currentStudioStep !== "voices") {
+        setVoiceReview(null);
         return;
       }
 
       try {
-        const nextWorkbench = await getWorkspaceSegmentWorkbench(jobId, selectedStepFourSegmentId, accessToken);
+        const nextReview = await getWorkspaceVoiceReview(jobId, accessToken);
         if (cancelled) {
           return;
         }
 
-        setStepFourWorkbench(nextWorkbench);
+        setVoiceReview(nextReview);
         setStepFourDraft((current) => {
           if (!current) return current;
-          const persistedEmotion = resolvedExpressionValue(
-            nextWorkbench.draft.tts_emotion_hint,
-            nextWorkbench.expression_summary,
-            "emotion_hint",
-          );
-          const persistedTone = resolvedExpressionValue(
-            nextWorkbench.draft.tts_tone_hint,
-            nextWorkbench.expression_summary,
-            "tone_hint",
-          );
+          const rows = current.rows.map((row) => {
+            const reviewSegment = nextReview.segments.find((segment) => segment.segment_id === row.segmentId);
+            const expressionSummary = reviewSegment?.draft_expression_summary ?? reviewSegment?.expression_summary_current;
+            return reviewSegment
+              ? {
+                  ...row,
+                  recommendedEmotion: String(expressionSummary?.emotion_hint ?? row.recommendedEmotion).trim(),
+                  recommendedTone: String(expressionSummary?.tone_hint ?? row.recommendedTone).trim(),
+                }
+              : row;
+          });
+          const selectedSegmentId = selectedStepFourSegmentId ?? rows[0]?.segmentId ?? null;
+          const selectedRow = rows.find((row) => row.segmentId === selectedSegmentId) ?? rows[0] ?? null;
           return {
             ...current,
-            rows: current.rows.map((row) =>
-              row.segmentId === selectedStepFourSegmentId
-                ? {
-                    ...row,
-                    ttsAudioUri: nextWorkbench.tts_audio.uri ?? row.ttsAudioUri,
-                  }
-                : row,
-            ),
-            selectedSegmentId: selectedStepFourSegmentId,
-            emotionHint: persistedEmotion,
-            toneHint: persistedTone,
+            rows,
+            selectedSegmentId,
+            emotionHint: selectedRow?.recommendedEmotion ?? "",
+            toneHint: selectedRow?.recommendedTone ?? "",
             isDirty: false,
           };
         });
@@ -815,7 +821,7 @@ export function JobWorkspacePage() {
       }
     };
 
-    void loadStepFourWorkbench();
+    void loadVoiceReview();
     return () => {
       cancelled = true;
     };
@@ -852,7 +858,7 @@ export function JobWorkspacePage() {
       || currentStudioStep !== "transcription"
       || !stepTwoDraft?.isDirty
       || !selectedStepTwoSegmentId
-      || !stepTwoWorkbench
+      || !transcriptReview
     ) {
       return;
     }
@@ -861,19 +867,14 @@ export function JobWorkspacePage() {
     const timeoutId = window.setTimeout(async () => {
       setStepTwoSaving(true);
       try {
-        const updated = await updateWorkspaceSegmentWorkbench(
+        const updated = await saveWorkspaceTranscriptReview(
           job.job_id,
-          selectedStepTwoSegmentId,
           {
-            corrected_text: draftText,
-            translated_text: stepTwoWorkbench.draft.translated_text,
-            tts_emotion_hint: stepTwoWorkbench.draft.tts_emotion_hint,
-            tts_tone_hint: stepTwoWorkbench.draft.tts_tone_hint,
-            notes: stepTwoWorkbench.draft.notes,
+            lines: [{ segment_id: selectedStepTwoSegmentId, draft_text: draftText }],
           },
           job.access_token ?? undefined,
         );
-        setStepTwoWorkbench(updated);
+        setTranscriptReview(updated);
         setStepTwoDraft((current) => {
           if (!current || current.selectedSegmentId !== selectedStepTwoSegmentId) {
             return current;
@@ -895,7 +896,7 @@ export function JobWorkspacePage() {
     }, 500);
 
     return () => window.clearTimeout(timeoutId);
-  }, [currentStudioStep, job, selectedStepTwoSegmentId, stepTwoDraft, stepTwoWorkbench]);
+  }, [currentStudioStep, job, selectedStepTwoSegmentId, stepTwoDraft, transcriptReview]);
 
   useEffect(() => {
     if (
@@ -903,7 +904,7 @@ export function JobWorkspacePage() {
       || currentStudioStep !== "translation"
       || !stepThreeDraft?.isDirty
       || !selectedStepThreeSegmentId
-      || !stepThreeWorkbench
+      || !translationReview
     ) {
       return;
     }
@@ -912,19 +913,14 @@ export function JobWorkspacePage() {
     const timeoutId = window.setTimeout(async () => {
       setStepThreeSaving(true);
       try {
-        const updated = await updateWorkspaceSegmentWorkbench(
+        const updated = await saveWorkspaceTranslationReview(
           job.job_id,
-          selectedStepThreeSegmentId,
           {
-            corrected_text: stepThreeWorkbench.draft.corrected_text,
-            translated_text: draftText,
-            tts_emotion_hint: stepThreeWorkbench.draft.tts_emotion_hint,
-            tts_tone_hint: stepThreeWorkbench.draft.tts_tone_hint,
-            notes: stepThreeWorkbench.draft.notes,
+            lines: [{ segment_id: selectedStepThreeSegmentId, draft_text: draftText }],
           },
           job.access_token ?? undefined,
         );
-        setStepThreeWorkbench(updated);
+        setTranslationReview(updated);
         setStepThreeDraft((current) => {
           if (!current || current.selectedSegmentId !== selectedStepThreeSegmentId) {
             return current;
@@ -946,7 +942,7 @@ export function JobWorkspacePage() {
     }, 500);
 
     return () => window.clearTimeout(timeoutId);
-  }, [currentStudioStep, job, selectedStepThreeSegmentId, stepThreeDraft, stepThreeWorkbench]);
+  }, [currentStudioStep, job, selectedStepThreeSegmentId, stepThreeDraft, translationReview]);
 
   useEffect(() => {
     if (
@@ -954,7 +950,7 @@ export function JobWorkspacePage() {
       || currentStudioStep !== "voices"
       || !stepFourDraft?.isDirty
       || !selectedStepFourSegmentId
-      || !stepFourWorkbench
+      || !voiceReview
     ) {
       return;
     }
@@ -964,19 +960,23 @@ export function JobWorkspacePage() {
     const timeoutId = window.setTimeout(async () => {
       setStepFourSaving(true);
       try {
-        const updated = await updateWorkspaceSegmentWorkbench(
+        const updated = await saveWorkspaceVoiceReview(
           job.job_id,
-          selectedStepFourSegmentId,
           {
-            corrected_text: stepFourWorkbench.draft.corrected_text,
-            translated_text: stepFourWorkbench.draft.translated_text,
-            tts_emotion_hint: draftEmotion,
-            tts_tone_hint: draftTone,
-            notes: stepFourWorkbench.draft.notes,
+            speakers: [],
+            segments: [
+              {
+                segment_id: selectedStepFourSegmentId,
+                draft_expression_summary: {
+                  emotion_hint: draftEmotion,
+                  tone_hint: draftTone,
+                },
+              },
+            ],
           },
           job.access_token ?? undefined,
         );
-        setStepFourWorkbench(updated);
+        setVoiceReview(updated);
         setStepFourDraft((current) => {
           if (!current || current.selectedSegmentId !== selectedStepFourSegmentId) {
             return current;
@@ -985,7 +985,7 @@ export function JobWorkspacePage() {
             ...current,
             rows: current.rows.map((row) =>
               row.segmentId === selectedStepFourSegmentId
-                ? { ...row, ttsAudioUri: updated.tts_audio.uri ?? row.ttsAudioUri }
+                ? { ...row, recommendedEmotion: draftEmotion, recommendedTone: draftTone }
                 : row,
             ),
             emotionHint: draftEmotion,
@@ -1001,7 +1001,7 @@ export function JobWorkspacePage() {
     }, 500);
 
     return () => window.clearTimeout(timeoutId);
-  }, [currentStudioStep, job, selectedStepFourSegmentId, stepFourDraft, stepFourWorkbench]);
+  }, [currentStudioStep, job, selectedStepFourSegmentId, stepFourDraft, voiceReview]);
 
   const expiryLabel = useMemo(() => {
     if (!job?.expires_at) return "—";
@@ -1190,26 +1190,21 @@ export function JobWorkspacePage() {
       !job
       || !stepTwoDraft
       || !stepTwoDraft.selectedSegmentId
-      || !stepTwoWorkbench
+      || !transcriptReview
     ) {
       return;
     }
 
     setStepTwoSaving(true);
     try {
-      const updated = await updateWorkspaceSegmentWorkbench(
+      const updated = await saveWorkspaceTranscriptReview(
         job.job_id,
-        stepTwoDraft.selectedSegmentId,
         {
-          corrected_text: stepTwoDraft.editorText,
-          translated_text: stepTwoWorkbench.draft.translated_text,
-          tts_emotion_hint: stepTwoWorkbench.draft.tts_emotion_hint,
-          tts_tone_hint: stepTwoWorkbench.draft.tts_tone_hint,
-          notes: stepTwoWorkbench.draft.notes,
+          lines: [{ segment_id: stepTwoDraft.selectedSegmentId, draft_text: stepTwoDraft.editorText }],
         },
         job.access_token ?? undefined,
       );
-      setStepTwoWorkbench(updated);
+      setTranscriptReview(updated);
       setStepTwoDraft((current) => {
         if (!current || current.selectedSegmentId !== stepTwoDraft.selectedSegmentId) {
           return current;
@@ -1236,26 +1231,21 @@ export function JobWorkspacePage() {
       !job
       || !stepThreeDraft
       || !stepThreeDraft.selectedSegmentId
-      || !stepThreeWorkbench
+      || !translationReview
     ) {
       return;
     }
 
     setStepThreeSaving(true);
     try {
-      const updated = await updateWorkspaceSegmentWorkbench(
+      const updated = await saveWorkspaceTranslationReview(
         job.job_id,
-        stepThreeDraft.selectedSegmentId,
         {
-          corrected_text: stepThreeWorkbench.draft.corrected_text,
-          translated_text: stepThreeDraft.editorText,
-          tts_emotion_hint: stepThreeWorkbench.draft.tts_emotion_hint,
-          tts_tone_hint: stepThreeWorkbench.draft.tts_tone_hint,
-          notes: stepThreeWorkbench.draft.notes,
+          lines: [{ segment_id: stepThreeDraft.selectedSegmentId, draft_text: stepThreeDraft.editorText }],
         },
         job.access_token ?? undefined,
       );
-      setStepThreeWorkbench(updated);
+      setTranslationReview(updated);
       setStepThreeDraft((current) => {
         if (!current || current.selectedSegmentId !== stepThreeDraft.selectedSegmentId) {
           return current;
@@ -1282,26 +1272,30 @@ export function JobWorkspacePage() {
       !job
       || !stepFourDraft
       || !stepFourDraft.selectedSegmentId
-      || !stepFourWorkbench
+      || !voiceReview
     ) {
       return;
     }
 
     setStepFourSaving(true);
     try {
-      const updated = await updateWorkspaceSegmentWorkbench(
+      const updated = await saveWorkspaceVoiceReview(
         job.job_id,
-        stepFourDraft.selectedSegmentId,
         {
-          corrected_text: stepFourWorkbench.draft.corrected_text,
-          translated_text: stepFourWorkbench.draft.translated_text,
-          tts_emotion_hint: stepFourDraft.emotionHint,
-          tts_tone_hint: stepFourDraft.toneHint,
-          notes: stepFourWorkbench.draft.notes,
+          speakers: [],
+          segments: [
+            {
+              segment_id: stepFourDraft.selectedSegmentId,
+              draft_expression_summary: {
+                emotion_hint: stepFourDraft.emotionHint,
+                tone_hint: stepFourDraft.toneHint,
+              },
+            },
+          ],
         },
         job.access_token ?? undefined,
       );
-      setStepFourWorkbench(updated);
+      setVoiceReview(updated);
       setStepFourDraft((current) => {
         if (!current || current.selectedSegmentId !== stepFourDraft.selectedSegmentId) {
           return current;
@@ -1310,7 +1304,7 @@ export function JobWorkspacePage() {
           ...current,
           rows: current.rows.map((row) =>
             row.segmentId === stepFourDraft.selectedSegmentId
-              ? { ...row, ttsAudioUri: updated.tts_audio.uri ?? row.ttsAudioUri }
+              ? { ...row, recommendedEmotion: stepFourDraft.emotionHint, recommendedTone: stepFourDraft.toneHint }
               : row,
           ),
           isDirty: false,
@@ -1367,6 +1361,7 @@ export function JobWorkspacePage() {
   async function handleApproveStepTwo() {
     await persistStepTwoDraft();
     try {
+      await approveWorkspaceTranscriptReview(jobId, accessToken);
       const [refreshedJob, refreshedDetail] = await Promise.all([
         getWorkspaceJob(jobId, accessToken),
         getWorkspaceJobDetail(jobId, accessToken),
@@ -1381,6 +1376,7 @@ export function JobWorkspacePage() {
   async function handleApproveStepThree() {
     await persistStepThreeDraft();
     try {
+      await approveWorkspaceTranslationReview(jobId, accessToken);
       const [refreshedJob, refreshedDetail] = await Promise.all([
         getWorkspaceJob(jobId, accessToken),
         getWorkspaceJobDetail(jobId, accessToken),
@@ -1395,6 +1391,7 @@ export function JobWorkspacePage() {
   async function handleApproveStepFour() {
     await persistStepFourDraft();
     try {
+      await approveWorkspaceVoiceReview(jobId, accessToken);
       const [refreshedJob, refreshedDetail] = await Promise.all([
         getWorkspaceJob(jobId, accessToken),
         getWorkspaceJobDetail(jobId, accessToken),
@@ -4165,7 +4162,7 @@ export function JobWorkspacePage() {
       showTtsPlayer={showTtsPlayer}
       t={t}
       originalAudioUri={diarizationPreview?.source_audio_uri ?? null}
-      generatedAudioUri={stepFourWorkbench?.tts_audio.uri ?? selectedStepFourRow?.ttsAudioUri ?? workbench?.tts_audio.uri ?? null}
+      generatedAudioUri={selectedStepFourRow?.ttsAudioUri ?? workbench?.tts_audio.uri ?? null}
       originalWaveform={studioWaveform}
       contextRail={
         currentStudioStep === "diarization" && stepOneDraft ? (
@@ -4184,7 +4181,7 @@ export function JobWorkspacePage() {
             selectedSpeakerId={selectedStepFourSpeakerId}
             rows={stepFourDraft.rows}
             selectedSegmentId={selectedStepFourSegmentId}
-            ttsReady={Boolean(stepFourWorkbench?.tts_audio.uri ?? selectedStepFourRow?.ttsAudioUri)}
+            ttsReady={Boolean(selectedStepFourRow?.ttsAudioUri)}
           />
         ) : workflowStudioStep === "review" && effectiveReviewResultsDraft ? (
           isStudioReviewWorkbench ? (
@@ -4227,8 +4224,8 @@ export function JobWorkspacePage() {
             : currentStudioStep === "transcription"
             ? {
                 ...reviewOverrideAction,
-                saveDisabled: !stepTwoDraft || !stepTwoWorkbench || stepTwoSaving,
-                approveDisabled: !stepTwoDraft || !stepTwoWorkbench || stepTwoSaving,
+                saveDisabled: !stepTwoDraft || !transcriptReview || stepTwoSaving,
+                approveDisabled: !stepTwoDraft || !transcriptReview || stepTwoSaving,
                 saveLabel: stepTwoSaving ? t("working") : t("studioSaveDraft"),
                 approveLabel: stepTwoSaving ? t("working") : t("studioApproveContinue"),
                 onSave: () => {
@@ -4241,8 +4238,8 @@ export function JobWorkspacePage() {
             : currentStudioStep === "translation"
               ? {
                   ...reviewOverrideAction,
-                  saveDisabled: !stepThreeDraft || !stepThreeWorkbench || stepThreeSaving,
-                  approveDisabled: !stepThreeDraft || !stepThreeWorkbench || stepThreeSaving,
+                  saveDisabled: !stepThreeDraft || !translationReview || stepThreeSaving,
+                  approveDisabled: !stepThreeDraft || !translationReview || stepThreeSaving,
                   saveLabel: stepThreeSaving ? t("working") : t("studioSaveDraft"),
                   approveLabel: stepThreeSaving ? t("working") : t("studioApproveContinue"),
                   onSave: () => {
@@ -4255,8 +4252,8 @@ export function JobWorkspacePage() {
               : currentStudioStep === "voices"
                 ? {
                     ...reviewOverrideAction,
-                    saveDisabled: !stepFourDraft || !stepFourWorkbench || stepFourSaving,
-                    approveDisabled: !stepFourDraft || !stepFourWorkbench || stepFourSaving,
+                    saveDisabled: !stepFourDraft || !voiceReview || stepFourSaving,
+                    approveDisabled: !stepFourDraft || !voiceReview || stepFourSaving,
                     saveLabel: stepFourSaving ? t("working") : t("studioSaveDraft"),
                     approveLabel: stepFourSaving ? t("working") : t("studioApproveContinue"),
                     onSave: () => {

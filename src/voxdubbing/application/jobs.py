@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from secrets import token_urlsafe
 from uuid import uuid4
@@ -36,6 +36,19 @@ from voxdubbing.domain.contracts import (
     SegmentWorkbenchRegenerateRequest,
     SegmentWorkbenchRegenerateResponse,
     SegmentWorkbenchView,
+    TranscriptReviewApproveResponse,
+    TranscriptReviewSaveRequest,
+    TranscriptReviewView,
+    TranscriptReviewLineView,
+    TranslationReviewApproveResponse,
+    TranslationReviewSaveRequest,
+    TranslationReviewView,
+    TranslationReviewLineView,
+    VoiceReviewApproveResponse,
+    VoiceReviewSaveRequest,
+    VoiceReviewView,
+    VoiceReviewSegmentView,
+    VoiceReviewSpeakerView,
     WorkspaceCheckoutView,
     WorkspaceJobSettings,
     WorkspaceJobView,
@@ -1721,6 +1734,57 @@ def _ensure_job_presentation_state(session: Session, job: Job) -> JobPresentatio
     return presentation
 
 
+def _segment_studio_review(segment: Segment) -> dict:
+    metadata = dict(segment.metadata_json or {})
+    return dict(metadata.get("studio_review") or {})
+
+
+def _update_segment_studio_review(segment: Segment, section: str, payload: dict) -> None:
+    metadata = dict(segment.metadata_json or {})
+    studio_review = dict(metadata.get("studio_review") or {})
+    studio_review[section] = payload
+    metadata["studio_review"] = studio_review
+    segment.metadata_json = metadata
+
+
+def _presentation_checkpoint_state(job: Job, *, session: Session | None = None) -> dict:
+    presentation = job.presentation_state
+    if presentation is None:
+        if session is None:
+            return {}
+        presentation = _ensure_job_presentation_state(session, job)
+    metadata = dict(presentation.metadata_json or {})
+    return dict(metadata.get("studio_checkpoint_state") or {})
+
+
+def _checkpoint_approval_state(job: Job, checkpoint: str, *, session: Session | None = None) -> tuple[bool, datetime | None]:
+    checkpoint_state = _presentation_checkpoint_state(job, session=session)
+    raw_checkpoint = dict(checkpoint_state.get(checkpoint) or {})
+    approved = bool(raw_checkpoint.get("approved", False))
+    approved_at_raw = raw_checkpoint.get("approved_at")
+    approved_at = None
+    if isinstance(approved_at_raw, str) and approved_at_raw.strip():
+        try:
+            approved_at = datetime.fromisoformat(approved_at_raw)
+        except ValueError:
+            approved_at = None
+    return approved, approved_at
+
+
+def _mark_checkpoint_approved(job: Job, checkpoint: str, *, session: Session) -> datetime:
+    presentation = _ensure_job_presentation_state(session, job)
+    metadata = dict(presentation.metadata_json or {})
+    checkpoint_state = dict(metadata.get("studio_checkpoint_state") or {})
+    approved_at = now_utc()
+    checkpoint_state[checkpoint] = {
+        "approved": True,
+        "approved_at": approved_at.isoformat(),
+    }
+    metadata["studio_checkpoint_state"] = checkpoint_state
+    presentation.metadata_json = metadata
+    return approved_at
+
+
 def update_workspace_job_settings(
     session: Session,
     job_id: str,
@@ -1742,6 +1806,371 @@ def update_workspace_job_settings(
             "dub_scope_mode": job_config.config_json.get("dub_scope_mode", "all"),
             "dubbed_segment_ids": list(job_config.config_json.get("dubbed_segment_ids") or []),
             "keep_original_segment_ids": list(job_config.config_json.get("keep_original_segment_ids") or []),
+        }
+    )
+
+
+def get_workspace_transcript_review(session: Session, job_id: str) -> TranscriptReviewView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.segments).selectinload(Segment.asr_result),
+            selectinload(Job.segments).selectinload(Segment.transcript_correction_result),
+            selectinload(Job.segments).selectinload(Segment.speaker),
+        )
+    )
+    if job is None:
+        return None
+
+    approved, approved_at = _checkpoint_approval_state(job, "transcription", session=session)
+    lines = []
+    for segment in sorted(job.segments, key=lambda item: (item.start_seconds, item.end_seconds, item.segment_id)):
+        review_payload = dict(_segment_studio_review(segment).get("transcription") or {})
+        corrected_text_current = (
+            segment.transcript_correction_result.corrected_text
+            if segment.transcript_correction_result is not None
+            else None
+        )
+        source_text_raw = segment.asr_result.source_text if segment.asr_result is not None else None
+        lines.append(
+            TranscriptReviewLineView.model_validate(
+                {
+                    "segment_id": segment.segment_id,
+                    "speaker_id": segment.speaker_id,
+                    "speaker_label": (
+                        segment.speaker.label
+                        if segment.speaker is not None
+                        else str((segment.metadata_json or {}).get("speaker_label") or "") or None
+                    ),
+                    "start_seconds": segment.start_seconds,
+                    "end_seconds": segment.end_seconds,
+                    "source_text_raw": source_text_raw,
+                    "corrected_text_current": corrected_text_current,
+                    "draft_text": review_payload.get("draft_text") or corrected_text_current or source_text_raw,
+                }
+            )
+        )
+    return TranscriptReviewView.model_validate(
+        {
+            "job_id": job.job_id,
+            "approved": approved,
+            "approved_at": approved_at,
+            "lines": lines,
+        }
+    )
+
+
+def save_workspace_transcript_review(
+    session: Session,
+    job_id: str,
+    review_update: TranscriptReviewSaveRequest,
+) -> TranscriptReviewView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(selectinload(Job.segments))
+    )
+    if job is None:
+        return None
+
+    segments_by_id = {segment.segment_id: segment for segment in job.segments}
+    for line in review_update.lines:
+        segment = segments_by_id.get(line.segment_id)
+        if segment is None:
+            continue
+        _update_segment_studio_review(
+            segment,
+            "transcription",
+            {
+                "draft_text": line.draft_text,
+                "updated_at": now_utc().isoformat(),
+            },
+        )
+    session.commit()
+    return get_workspace_transcript_review(session, job_id)
+
+
+def approve_workspace_transcript_review(
+    session: Session,
+    job_id: str,
+) -> TranscriptReviewApproveResponse | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(selectinload(Job.presentation_state))
+    )
+    if job is None:
+        return None
+
+    approved_at = _mark_checkpoint_approved(job, "transcription", session=session)
+    session.commit()
+    return TranscriptReviewApproveResponse.model_validate(
+        {
+            "job_id": job.job_id,
+            "approved": True,
+            "approved_at": approved_at,
+        }
+    )
+
+
+def get_workspace_translation_review(session: Session, job_id: str) -> TranslationReviewView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.segments).selectinload(Segment.transcript_correction_result),
+            selectinload(Job.segments).selectinload(Segment.translation_result),
+            selectinload(Job.segments).selectinload(Segment.asr_result),
+            selectinload(Job.segments).selectinload(Segment.speaker),
+        )
+    )
+    if job is None:
+        return None
+
+    approved, approved_at = _checkpoint_approval_state(job, "translation", session=session)
+    lines = []
+    for segment in sorted(job.segments, key=lambda item: (item.start_seconds, item.end_seconds, item.segment_id)):
+        review_payload = dict(_segment_studio_review(segment).get("translation") or {})
+        corrected_text_current = _preferred_source_text(segment)
+        translated_text_current = (
+            segment.translation_result.translated_text
+            if segment.translation_result is not None
+            else None
+        )
+        lines.append(
+            TranslationReviewLineView.model_validate(
+                {
+                    "segment_id": segment.segment_id,
+                    "speaker_id": segment.speaker_id,
+                    "speaker_label": (
+                        segment.speaker.label
+                        if segment.speaker is not None
+                        else str((segment.metadata_json or {}).get("speaker_label") or "") or None
+                    ),
+                    "start_seconds": segment.start_seconds,
+                    "end_seconds": segment.end_seconds,
+                    "corrected_text_current": corrected_text_current,
+                    "translated_text_current": translated_text_current,
+                    "draft_text": review_payload.get("draft_text") or translated_text_current,
+                }
+            )
+        )
+    return TranslationReviewView.model_validate(
+        {
+            "job_id": job.job_id,
+            "approved": approved,
+            "approved_at": approved_at,
+            "lines": lines,
+        }
+    )
+
+
+def save_workspace_translation_review(
+    session: Session,
+    job_id: str,
+    review_update: TranslationReviewSaveRequest,
+) -> TranslationReviewView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(selectinload(Job.segments))
+    )
+    if job is None:
+        return None
+
+    segments_by_id = {segment.segment_id: segment for segment in job.segments}
+    for line in review_update.lines:
+        segment = segments_by_id.get(line.segment_id)
+        if segment is None:
+            continue
+        _update_segment_studio_review(
+            segment,
+            "translation",
+            {
+                "draft_text": line.draft_text,
+                "updated_at": now_utc().isoformat(),
+            },
+        )
+    session.commit()
+    return get_workspace_translation_review(session, job_id)
+
+
+def approve_workspace_translation_review(
+    session: Session,
+    job_id: str,
+) -> TranslationReviewApproveResponse | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(selectinload(Job.presentation_state))
+    )
+    if job is None:
+        return None
+
+    approved_at = _mark_checkpoint_approved(job, "translation", session=session)
+    session.commit()
+    return TranslationReviewApproveResponse.model_validate(
+        {
+            "job_id": job.job_id,
+            "approved": True,
+            "approved_at": approved_at,
+        }
+    )
+
+
+def get_workspace_voice_review(session: Session, job_id: str) -> VoiceReviewView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.speakers),
+            selectinload(Job.segments).selectinload(Segment.expression_result),
+            selectinload(Job.segments).selectinload(Segment.speaker),
+        )
+    )
+    if job is None:
+        return None
+
+    approved, approved_at = _checkpoint_approval_state(job, "voice", session=session)
+    ordered_segments = sorted(job.segments, key=lambda item: (item.start_seconds, item.end_seconds, item.segment_id))
+
+    speakers = []
+    for speaker in sorted(job.speakers, key=lambda item: (item.label, item.speaker_id)):
+        speaker_review_payload = {}
+        for segment in ordered_segments:
+            if segment.speaker_id != speaker.speaker_id:
+                continue
+            speaker_review_payload = dict(_segment_studio_review(segment).get("voice") or {})
+            if speaker_review_payload:
+                break
+        voice_assignment = dict(speaker.metadata_json.get("voice_assignment") or {}) or None
+        draft_voice_assignment = speaker_review_payload.get("draft_voice_assignment")
+        speakers.append(
+            VoiceReviewSpeakerView.model_validate(
+                {
+                    "speaker_id": speaker.speaker_id,
+                    "label": speaker.label,
+                    "voice_assignment": voice_assignment,
+                    "draft_voice_assignment": draft_voice_assignment or voice_assignment,
+                }
+            )
+        )
+
+    segments = []
+    for segment in ordered_segments:
+        review_payload = dict(_segment_studio_review(segment).get("voice") or {})
+        expression_summary_current = (
+            dict(segment.expression_result.features_json or {})
+            if segment.expression_result is not None
+            else None
+        )
+        segments.append(
+            VoiceReviewSegmentView.model_validate(
+                {
+                    "segment_id": segment.segment_id,
+                    "speaker_id": segment.speaker_id,
+                    "speaker_label": (
+                        segment.speaker.label
+                        if segment.speaker is not None
+                        else str((segment.metadata_json or {}).get("speaker_label") or "") or None
+                    ),
+                    "start_seconds": segment.start_seconds,
+                    "end_seconds": segment.end_seconds,
+                    "expression_summary_current": expression_summary_current,
+                    "draft_expression_summary": (
+                        review_payload.get("draft_expression_summary") or expression_summary_current
+                    ),
+                }
+            )
+        )
+
+    return VoiceReviewView.model_validate(
+        {
+            "job_id": job.job_id,
+            "approved": approved,
+            "approved_at": approved_at,
+            "speakers": speakers,
+            "segments": segments,
+        }
+    )
+
+
+def save_workspace_voice_review(
+    session: Session,
+    job_id: str,
+    review_update: VoiceReviewSaveRequest,
+) -> VoiceReviewView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(selectinload(Job.speakers), selectinload(Job.segments))
+    )
+    if job is None:
+        return None
+
+    speakers_by_id = {speaker.speaker_id: speaker for speaker in job.speakers}
+    segments_by_id = {segment.segment_id: segment for segment in job.segments}
+
+    for speaker_update in review_update.speakers:
+        speaker = speakers_by_id.get(speaker_update.speaker_id)
+        if speaker is None:
+            continue
+        for segment in job.segments:
+            if segment.speaker_id != speaker.speaker_id:
+                continue
+            existing = dict(_segment_studio_review(segment).get("voice") or {})
+            _update_segment_studio_review(
+                segment,
+                "voice",
+                {
+                    **existing,
+                    "draft_voice_assignment": dict(speaker_update.draft_voice_assignment),
+                    "updated_at": now_utc().isoformat(),
+                },
+            )
+
+    for segment_update in review_update.segments:
+        segment = segments_by_id.get(segment_update.segment_id)
+        if segment is None:
+            continue
+        existing = dict(_segment_studio_review(segment).get("voice") or {})
+        _update_segment_studio_review(
+            segment,
+            "voice",
+            {
+                **existing,
+                "draft_expression_summary": dict(segment_update.draft_expression_summary),
+                "updated_at": now_utc().isoformat(),
+            },
+        )
+
+    session.commit()
+    return get_workspace_voice_review(session, job_id)
+
+
+def approve_workspace_voice_review(
+    session: Session,
+    job_id: str,
+) -> VoiceReviewApproveResponse | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(selectinload(Job.presentation_state))
+    )
+    if job is None:
+        return None
+
+    approved_at = _mark_checkpoint_approved(job, "voice", session=session)
+    session.commit()
+    return VoiceReviewApproveResponse.model_validate(
+        {
+            "job_id": job.job_id,
+            "approved": True,
+            "approved_at": approved_at,
         }
     )
 
