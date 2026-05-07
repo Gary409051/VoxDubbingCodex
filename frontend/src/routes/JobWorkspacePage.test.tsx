@@ -113,11 +113,11 @@ describe("JobWorkspacePage", () => {
       segment_count: 12,
       estimated_dubbed_duration_seconds: 95,
       progress: {
-        current_stage: "TRANSCRIBE",
+        current_stage: "SPEAKER_REFINE",
         current_status: "PROCESSING",
-        current_action: "Preparing transcript",
+        current_action: "Reviewing speaker ranges",
         completed_stages: ["DIARIZE"],
-        pending_stage: "TRANSLATE",
+        pending_stage: "ASR",
         requires_review: true,
       },
       preview: {

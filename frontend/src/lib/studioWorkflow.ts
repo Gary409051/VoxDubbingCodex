@@ -32,6 +32,10 @@ function stageIncludes(stageText: string, values: string[]) {
 
 function deriveStageStep(stageText: string): StudioStepId | null {
   if (!stageText) return null;
+  if (stageIncludes(stageText, ["SPEAKER_REFINE"])) return "diarization";
+  if (stageIncludes(stageText, ["VOICE_ONBOARD", "TTS"])) return "voices";
+  if (stageIncludes(stageText, ["TRANSCRIPT_CORRECT", "ASR"])) return "transcription";
+  if (stageIncludes(stageText, ["TRANSLATE"])) return "translation";
   if (stageIncludes(stageText, ["VOICE", "TTS", "DUB"])) return "voices";
   if (stageIncludes(stageText, ["TRANSLATE", "TRANSLATION"])) return "translation";
   if (stageIncludes(stageText, ["ASR", "TRANSCRIBE", "TRANSCRIPTION", "TRANSCR"])) return "transcription";

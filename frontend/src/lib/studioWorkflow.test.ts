@@ -56,6 +56,21 @@ function buildJob(overrides: Partial<WorkspaceJobView> = {}): WorkspaceJobView {
 }
 
 describe("deriveStudioCurrentStep", () => {
+  it("maps SPEAKER_REFINE to diarization review", () => {
+    const job = buildJob({
+      progress: {
+        current_stage: "SPEAKER_REFINE",
+        current_status: "PROCESSING",
+        current_action: "Refining speakers",
+        completed_stages: ["DIARIZE"],
+        pending_stage: "ASR",
+        requires_review: true,
+      },
+    });
+
+    expect(deriveStudioCurrentStep(job)).toBe("diarization");
+  });
+
   it("maps ASR to transcription", () => {
     const job = buildJob({
       progress: {
@@ -71,14 +86,29 @@ describe("deriveStudioCurrentStep", () => {
     expect(deriveStudioCurrentStep(job)).toBe("transcription");
   });
 
-  it("maps translation-like stages to translation", () => {
+  it("maps TRANSCRIPT_CORRECT to transcription", () => {
     const job = buildJob({
       progress: {
-        current_stage: "TRANSLATE_SEGMENTS",
+        current_stage: "TRANSCRIPT_CORRECT",
+        current_status: "PROCESSING",
+        current_action: "Correcting transcript",
+        completed_stages: ["DIARIZE", "ASR"],
+        pending_stage: "TRANSLATE",
+        requires_review: true,
+      },
+    });
+
+    expect(deriveStudioCurrentStep(job)).toBe("transcription");
+  });
+
+  it("maps TRANSLATE to translation", () => {
+    const job = buildJob({
+      progress: {
+        current_stage: "TRANSLATE",
         current_status: "PROCESSING",
         current_action: "Translating",
-        completed_stages: ["DIARIZE", "ASR"],
-        pending_stage: "TTS_RENDER",
+        completed_stages: ["DIARIZE", "ASR", "TRANSLATE"],
+        pending_stage: "VOICE_ONBOARD",
         requires_review: false,
       },
     });
@@ -86,13 +116,28 @@ describe("deriveStudioCurrentStep", () => {
     expect(deriveStudioCurrentStep(job)).toBe("translation");
   });
 
-  it("maps voice and TTS-like stages to voices", () => {
+  it("maps VOICE_ONBOARD to voices", () => {
     const job = buildJob({
       progress: {
-        current_stage: "TTS_RENDER",
+        current_stage: "VOICE_ONBOARD",
+        current_status: "PROCESSING",
+        current_action: "Preparing voices",
+        completed_stages: ["DIARIZE", "ASR", "TRANSLATE"],
+        pending_stage: "TTS",
+        requires_review: false,
+      },
+    });
+
+    expect(deriveStudioCurrentStep(job)).toBe("voices");
+  });
+
+  it("maps TTS to voices", () => {
+    const job = buildJob({
+      progress: {
+        current_stage: "TTS",
         current_status: "PROCESSING",
         current_action: "Rendering voices",
-        completed_stages: ["DIARIZE", "ASR", "TRANSLATE"],
+        completed_stages: ["DIARIZE", "ASR", "TRANSLATE", "VOICE_ONBOARD"],
         pending_stage: "PREVIEW",
         requires_review: false,
       },
@@ -104,10 +149,10 @@ describe("deriveStudioCurrentStep", () => {
   it("does not jump to review when preview is ready without a playable URI", () => {
     const job = buildJob({
       progress: {
-        current_stage: "TTS_RENDER",
+        current_stage: "TTS",
         current_status: "PROCESSING",
         current_action: "Rendering voices",
-        completed_stages: ["DIARIZE", "ASR", "TRANSLATE"],
+        completed_stages: ["DIARIZE", "ASR", "TRANSLATE", "VOICE_ONBOARD"],
         pending_stage: "PREVIEW",
         requires_review: false,
       },
@@ -127,7 +172,7 @@ describe("deriveStudioCurrentStep", () => {
         current_stage: "PREVIEW",
         current_status: "DONE",
         current_action: "Preview ready",
-        completed_stages: ["DIARIZE", "ASR", "TRANSLATE", "TTS_RENDER"],
+        completed_stages: ["DIARIZE", "ASR", "TRANSLATE", "VOICE_ONBOARD", "TTS"],
         pending_stage: null,
         requires_review: true,
       },
