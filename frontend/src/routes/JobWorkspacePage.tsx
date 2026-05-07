@@ -383,6 +383,11 @@ export function JobWorkspacePage() {
       : workflowStudioStep === "review" && reviewStepOverride
       ? reviewStepOverride
       : workflowStudioStep;
+  const stepOneProcessingResume =
+    !checkpointTransition
+    && currentStudioStep === "diarization"
+    && job?.progress.current_stage === "SPEAKER_REFINE"
+    && !job.progress.requires_review;
 
   useEffect(() => {
     let cancelled = false;
@@ -4263,6 +4268,12 @@ export function JobWorkspacePage() {
       <strong>{checkpointTransition.title}</strong>
       <p className="muted">{checkpointTransition.body}</p>
     </div>
+  ) : stepOneProcessingResume ? (
+    <div className="studio-processing-banner panel stack" role="status" aria-live="polite">
+      <p className="eyebrow">{t("studioTransitionKicker")}</p>
+      <strong>{t("studioTransitionStep1Title")}</strong>
+      <p className="muted">{t("studioTransitionStep1Body")}</p>
+    </div>
   ) : null;
 
   return (
@@ -4312,7 +4323,7 @@ export function JobWorkspacePage() {
         ) : undefined
       }
       actionBar={
-        checkpointTransition
+        checkpointTransition || stepOneProcessingResume
           ? undefined
           : isStudioReviewWorkbench
           ? {

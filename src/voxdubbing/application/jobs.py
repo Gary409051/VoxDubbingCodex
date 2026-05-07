@@ -2783,6 +2783,13 @@ def _latest_payment_attempt(job: Job) -> PaymentAttempt | None:
     return sorted(job.payment_attempts, key=lambda payment: payment.created_at)[-1]
 
 
+def _studio_diarization_review_confirmed(job: Job) -> bool:
+    review_asset = _latest_asset_of_kind(job.assets, AssetKind.DIARIZATION_REVIEW.value)
+    if review_asset is None:
+        return False
+    return bool((review_asset.metadata_json or {}).get("user_confirmed"))
+
+
 def _reserved_credits_for_job(job: Job) -> float:
     latest_attempt = _latest_payment_attempt(job)
     if latest_attempt is None:
@@ -3408,6 +3415,12 @@ def _build_studio_checkpoint_progress_state(
     if job.status == ProcessingStatus.FAILED.value:
         return progress
     if progress.get("current_stage") == PipelineStage.SPEAKER_REFINE.value:
+        if _studio_diarization_review_confirmed(job):
+            return {
+                **progress,
+                "current_action": "Applying speaker review",
+                "requires_review": False,
+            }
         return progress
     if progress.get("requires_review"):
         return progress

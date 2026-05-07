@@ -526,6 +526,28 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
   });
 
+  it("shows step 1 as processing instead of reviewable after approval has resumed downstream work", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "SPEAKER_REFINE",
+        current_status: "PENDING",
+        current_action: "Applying speaker review",
+        pending_stage: "SEGMENT_OPTIMIZE",
+        requires_review: false,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/step 1 approved/i)).toBeInTheDocument();
+    expect(screen.getByText(/refreshing segmentation and transcript prep/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /approve and continue/i })).not.toBeInTheDocument();
+  });
+
   it("shows the voice and tts checkpoint when the studio workflow reaches step 4", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({
       ...baseJob,

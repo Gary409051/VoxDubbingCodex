@@ -6963,7 +6963,8 @@ def test_reapproving_diarization_review_requeues_studio_flow_and_clears_transcri
         view = get_workspace_job_view(session, job_id, access_token=token)
         assert view is not None
         assert view.progress.current_stage == PipelineStage.SPEAKER_REFINE
-        assert view.progress.requires_review is True
+        assert view.progress.current_action == "Applying speaker review"
+        assert view.progress.requires_review is False
 
         pending_stages = session.scalars(
             select(Task.stage).where(Task.job_id == job_id, Task.status == ProcessingStatus.PENDING.value)
