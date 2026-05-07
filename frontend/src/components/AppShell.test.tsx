@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { afterEach, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppShell } from "./AppShell";
 import { renderWithProviders } from "../test/renderWithProviders";
@@ -34,7 +34,7 @@ describe("AppShell", () => {
   });
 
   it("publishes the measured topbar height as a shell CSS variable", async () => {
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       if (this.classList.contains("topbar")) {
         return {
           width: 0,

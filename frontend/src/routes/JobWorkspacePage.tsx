@@ -29,6 +29,7 @@ import {
   updateWorkspaceSegmentWorkbench,
   uploadVoiceSampleToWorkspaceSpeaker,
 } from "../api/client";
+import { StudioWorkspaceShell } from "../components/studio/StudioWorkspaceShell";
 import { useI18n } from "../i18n/I18nProvider";
 import type {
   CreditPackCheckoutView,
@@ -58,6 +59,12 @@ function formatMoney(amount: number, currency: string, locale: string) {
     currency,
     maximumFractionDigits: 2,
   }).format(amount);
+}
+
+function formatDisplayToken(value: string | null | undefined) {
+  return String(value ?? "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (match) => match.toUpperCase()) || "—";
 }
 
 function checklistState(done: boolean, current: boolean) {
@@ -1128,147 +1135,316 @@ export function JobWorkspacePage() {
     return <section className="panel"><p className="muted">Loading workspace...</p></section>;
   }
 
-  return (
-    <section className="stack">
-      <div className="panel">
-        <div className="workspace-header">
-          <div>
-            <p className="eyebrow">{t("workspaceTitle")}</p>
-            <h1>{job.job_id}</h1>
-          </div>
-          <div className="workspace-tabs">
-            <button className={`tab ${activeTab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>{t("workspaceOverview")}</button>
-            <button className={`tab ${activeTab === "speakers" ? "active" : ""}`} onClick={() => setTab("speakers")}>{t("workspaceSpeakers")}</button>
-            <button className={`tab ${activeTab === "script" ? "active" : ""}`} onClick={() => setTab("script")}>{t("workspaceScript")}</button>
-            <button className={`tab ${activeTab === "workbench" ? "active" : ""}`} onClick={() => setTab("workbench")}>{t("workspaceWorkbench")}</button>
-            <button className={`tab ${activeTab === "preview" ? "active" : ""}`} onClick={() => setTab("preview")}>{t("workspacePreview")}</button>
-          </div>
-        </div>
-      </div>
+  const showStudioShell = job.mode === "studio";
+  const showTtsPlayer =
+    activeTab === "preview" || activeTab === "workbench" || selectedWorkbenchSegmentId !== null;
 
-      <div className="workspace-grid">
-        <div className="panel stack">
-          {activeTab === "overview" ? (
-            <>
-              <h2>{t("workspaceOverview")}</h2>
-              <div className="summary-row">
-                <span>Status</span>
-                <strong>{job.status}</strong>
+  const workspaceTabs = (
+    <div className="workspace-tabs">
+      <button className={`tab ${activeTab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>{t("workspaceOverview")}</button>
+      <button className={`tab ${activeTab === "speakers" ? "active" : ""}`} onClick={() => setTab("speakers")}>{t("workspaceSpeakers")}</button>
+      <button className={`tab ${activeTab === "script" ? "active" : ""}`} onClick={() => setTab("script")}>{t("workspaceScript")}</button>
+      <button className={`tab ${activeTab === "workbench" ? "active" : ""}`} onClick={() => setTab("workbench")}>{t("workspaceWorkbench")}</button>
+      <button className={`tab ${activeTab === "preview" ? "active" : ""}`} onClick={() => setTab("preview")}>{t("workspacePreview")}</button>
+    </div>
+  );
+
+  const workspaceBody = (
+    <section className="workspace-shell stack">
+      {showStudioShell ? (
+        <div className="workspace-hero panel">
+          <div className="workspace-header">
+            <div className="workspace-title-group">
+              <p className="eyebrow">{t("workspaceTitle")}</p>
+              <h1>{t("workspaceStudioHeading")}</h1>
+              <p className="muted">
+                {job.job_id} · {formatDisplayToken(job.mode)} · {formatDisplayToken(job.status)}
+              </p>
+            </div>
+            <div className="workspace-meta-grid">
+              <div className="status-card">
+                <span className="muted">{t("reviewCompletion")}</span>
+                <strong>{reviewCompletionPercent}%</strong>
               </div>
-              <div className="summary-row">
-                <span>Current action</span>
-                <strong>{job.progress.current_action ?? "Waiting"}</strong>
+              <div className="status-card">
+                <span className="muted">{t("previewReadyShort")}</span>
+                <strong>{previewReady ? t("stateReady") : t("stateWaiting")}</strong>
               </div>
-              <div className="summary-row">
-                <span>{t("segmentCount")}</span>
-                <strong>{job.segment_count}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("estimatedDubbedDuration")}</span>
-                <strong>{formatDuration(job.estimated_dubbed_duration_seconds)}</strong>
-              </div>
-              <h3>{t("workspaceQuote")}</h3>
-              <div className="summary-row">
-                <span>{t("quoteStageLabel")}</span>
-                <strong>{job.quote.pricing_stage === "refined" ? t("quoteStageRefined") : t("quoteStageEstimated")}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteDubbedDuration")}</span>
-                <strong>{formatDuration(job.quote.dubbed_duration_seconds)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteAvailableCredits")}</span>
-                <strong>{formatMoney(job.quote.available_credits, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteDubbingCharge")}</span>
-                <strong>{formatMoney(job.quote.dubbing_charge, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteCreditsApplied")}</span>
-                <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteCloningCharge")}</span>
-                <strong>{formatMoney(job.quote.cloning_charge, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteTotalCharge")}</span>
-                <strong>{formatMoney(job.quote.total_charge, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteAvailableCredits")}</span>
-                <strong>{formatMoney(job.quote.available_credits, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteCreditsApplied")}</span>
-                <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
-              </div>
-              <div className="summary-row">
-                <span>{t("quoteAmountDue")}</span>
+              <div className="status-card">
+                <span className="muted">{t("quoteAmountDue")}</span>
                 <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
               </div>
-              {reviewCounts ? (
-                <>
-                  <h3>{t("reviewSummary")}</h3>
-                  <div className="summary-row">
-                    <span>{t("reviewCompletion")}</span>
-                    <strong>{reviewCompletionPercent}%</strong>
+            </div>
+          </div>
+          {workspaceTabs}
+        </div>
+      ) : (
+        <div className="panel">
+          <div className="workspace-header">
+            <div>
+              <p className="eyebrow">{t("workspaceTitle")}</p>
+              <h1>{job.job_id}</h1>
+            </div>
+            {workspaceTabs}
+          </div>
+        </div>
+      )}
+
+      <div className={`workspace-grid${showStudioShell ? " workspace-grid--studio" : ""}`}>
+        <div className={`panel stack${showStudioShell ? " workspace-main-panel" : ""}`}>
+          {activeTab === "overview" ? (
+            showStudioShell ? (
+              <>
+                <div className="section-heading">
+                  <div>
+                    <h2>{t("workspaceOverview")}</h2>
+                    <p className="muted">{t("workspaceOverviewBody")}</p>
                   </div>
-                  <div className="summary-row">
-                    <span>{t("remainingReviewItems")}</span>
-                    <strong>{reviewCounts.needs_work + reviewCounts.unreviewed}</strong>
+                </div>
+                <div className="status-grid status-grid--four">
+                  <div className="status-card">
+                    <span className="muted">{t("jobStatusLabel")}</span>
+                    <strong>{formatDisplayToken(job.status)}</strong>
                   </div>
-                  <div className="summary-row">
-                    <span>{t("reviewNeedsWorkBadge")}</span>
-                    <strong>{reviewCounts.needs_work}</strong>
+                  <div className="status-card">
+                    <span className="muted">{t("workspaceCurrentAction")}</span>
+                    <strong>{formatDisplayToken(job.progress.current_action ?? "waiting")}</strong>
                   </div>
-                  <div className="summary-row">
-                    <span>{t("reviewUnreviewed")}</span>
-                    <strong>{reviewCounts.unreviewed}</strong>
+                  <div className="status-card">
+                    <span className="muted">{t("segmentCount")}</span>
+                    <strong>{job.segment_count}</strong>
                   </div>
-                  <div className="checklist-panel">
-                    <strong>{t("completionChecklist")}</strong>
-                    <div className="checklist-list">
-                      {completionChecklist.map((item) => (
-                        <div className={`checklist-item ${item.state}`} key={item.key}>
-                          <span className="checklist-icon" aria-hidden="true">
-                            {item.state === "complete" ? "✓" : item.state === "current" ? "•" : "○"}
-                          </span>
-                          <div className="checklist-copy">
-                            <strong>{item.title}</strong>
-                            <p className="muted">{item.detail}</p>
-                          </div>
-                        </div>
-                      ))}
+                  <div className="status-card">
+                    <span className="muted">{t("estimatedDubbedDuration")}</span>
+                    <strong>{formatDuration(job.estimated_dubbed_duration_seconds)}</strong>
+                  </div>
+                </div>
+                <div className="overview-grid">
+                  <div className="stack">
+                    <div className="section-heading">
+                      <div>
+                        <h3>{t("workspaceQuote")}</h3>
+                        <p className="muted">{t("workspaceQuoteBody")}</p>
+                      </div>
+                    </div>
+                    <div className="summary-table">
+                      <div className="summary-row">
+                        <span>{t("quoteStageLabel")}</span>
+                        <strong>{job.quote.pricing_stage === "refined" ? t("quoteStageRefined") : t("quoteStageEstimated")}</strong>
+                      </div>
+                      <div className="summary-row">
+                        <span>{t("quoteDubbedDuration")}</span>
+                        <strong>{formatDuration(job.quote.dubbed_duration_seconds)}</strong>
+                      </div>
+                      <div className="summary-row">
+                        <span>{t("quoteDubbingCharge")}</span>
+                        <strong>{formatMoney(job.quote.dubbing_charge, job.quote.currency, job.ui_locale)}</strong>
+                      </div>
+                      <div className="summary-row">
+                        <span>{t("quoteCloningCharge")}</span>
+                        <strong>{formatMoney(job.quote.cloning_charge, job.quote.currency, job.ui_locale)}</strong>
+                      </div>
+                      <div className="summary-row">
+                        <span>{t("quoteCreditsApplied")}</span>
+                        <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
+                      </div>
+                      <div className="summary-row">
+                        <span>{t("quoteAmountDue")}</span>
+                        <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
+                      </div>
                     </div>
                   </div>
-                  <div className="button-row wrap">
-                    <button
-                      className="button secondary"
-                      onClick={resumeReview}
-                      disabled={reviewCounts.needs_work + reviewCounts.unreviewed === 0}
-                    >
-                      {t("resumeReview")}
-                    </button>
-                    <button
-                      className="button secondary"
-                      onClick={() => openReviewQueue("needs_work")}
-                      disabled={reviewCounts.needs_work === 0}
-                    >
-                      {t("openNextNeedsWork")}
-                    </button>
-                    <button
-                      className="button secondary"
-                      onClick={() => openReviewQueue("unreviewed")}
-                      disabled={reviewCounts.unreviewed === 0}
-                    >
-                      {t("openNextUnreviewed")}
-                    </button>
+                  {reviewCounts ? (
+                    <div className="stack">
+                      <div className="section-heading">
+                        <div>
+                          <h3>{t("reviewSummary")}</h3>
+                          <p className="muted">{t("workspaceReviewBody")}</p>
+                        </div>
+                      </div>
+                      <div className="status-grid">
+                        <div className="status-card">
+                          <span className="muted">{t("reviewCompletion")}</span>
+                          <strong>{reviewCompletionPercent}%</strong>
+                        </div>
+                        <div className="status-card">
+                          <span className="muted">{t("remainingReviewItems")}</span>
+                          <strong>{reviewCounts.needs_work + reviewCounts.unreviewed}</strong>
+                        </div>
+                        <div className="status-card">
+                          <span className="muted">{t("reviewNeedsWorkBadge")}</span>
+                          <strong>{reviewCounts.needs_work}</strong>
+                        </div>
+                        <div className="status-card">
+                          <span className="muted">{t("reviewUnreviewed")}</span>
+                          <strong>{reviewCounts.unreviewed}</strong>
+                        </div>
+                      </div>
+                      <div className="button-row wrap">
+                        <button
+                          className="button secondary"
+                          onClick={resumeReview}
+                          disabled={reviewCounts.needs_work + reviewCounts.unreviewed === 0}
+                        >
+                          {t("resumeReview")}
+                        </button>
+                        <button
+                          className="button secondary"
+                          onClick={() => openReviewQueue("needs_work")}
+                          disabled={reviewCounts.needs_work === 0}
+                        >
+                          {t("openNextNeedsWork")}
+                        </button>
+                        <button
+                          className="button secondary"
+                          onClick={() => openReviewQueue("unreviewed")}
+                          disabled={reviewCounts.unreviewed === 0}
+                        >
+                          {t("openNextUnreviewed")}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+                <div className="checklist-panel">
+                  <strong>{t("completionChecklist")}</strong>
+                  <div className="checklist-list">
+                    {completionChecklist.map((item) => (
+                      <div className={`checklist-item ${item.state}`} key={item.key}>
+                        <span className="checklist-icon" aria-hidden="true">
+                          {item.state === "complete" ? "✓" : item.state === "current" ? "•" : "○"}
+                        </span>
+                        <div className="checklist-copy">
+                          <strong>{item.title}</strong>
+                          <p className="muted">{item.detail}</p>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                </>
-              ) : null}
-            </>
+                </div>
+              </>
+            ) : (
+              <>
+                <h2>{t("workspaceOverview")}</h2>
+                <div className="summary-row">
+                  <span>Status</span>
+                  <strong>{job.status}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>Current action</span>
+                  <strong>{job.progress.current_action ?? "Waiting"}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("segmentCount")}</span>
+                  <strong>{job.segment_count}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("estimatedDubbedDuration")}</span>
+                  <strong>{formatDuration(job.estimated_dubbed_duration_seconds)}</strong>
+                </div>
+                <h3>{t("workspaceQuote")}</h3>
+                <div className="summary-row">
+                  <span>{t("quoteStageLabel")}</span>
+                  <strong>{job.quote.pricing_stage === "refined" ? t("quoteStageRefined") : t("quoteStageEstimated")}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteDubbedDuration")}</span>
+                  <strong>{formatDuration(job.quote.dubbed_duration_seconds)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteAvailableCredits")}</span>
+                  <strong>{formatMoney(job.quote.available_credits, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteDubbingCharge")}</span>
+                  <strong>{formatMoney(job.quote.dubbing_charge, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteCreditsApplied")}</span>
+                  <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteCloningCharge")}</span>
+                  <strong>{formatMoney(job.quote.cloning_charge, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteTotalCharge")}</span>
+                  <strong>{formatMoney(job.quote.total_charge, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteAvailableCredits")}</span>
+                  <strong>{formatMoney(job.quote.available_credits, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteCreditsApplied")}</span>
+                  <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                <div className="summary-row">
+                  <span>{t("quoteAmountDue")}</span>
+                  <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
+                </div>
+                {reviewCounts ? (
+                  <>
+                    <h3>{t("reviewSummary")}</h3>
+                    <div className="summary-row">
+                      <span>{t("reviewCompletion")}</span>
+                      <strong>{reviewCompletionPercent}%</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span>{t("remainingReviewItems")}</span>
+                      <strong>{reviewCounts.needs_work + reviewCounts.unreviewed}</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span>{t("reviewNeedsWorkBadge")}</span>
+                      <strong>{reviewCounts.needs_work}</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span>{t("reviewUnreviewed")}</span>
+                      <strong>{reviewCounts.unreviewed}</strong>
+                    </div>
+                    <div className="checklist-panel">
+                      <strong>{t("completionChecklist")}</strong>
+                      <div className="checklist-list">
+                        {completionChecklist.map((item) => (
+                          <div className={`checklist-item ${item.state}`} key={item.key}>
+                            <span className="checklist-icon" aria-hidden="true">
+                              {item.state === "complete" ? "✓" : item.state === "current" ? "•" : "○"}
+                            </span>
+                            <div className="checklist-copy">
+                              <strong>{item.title}</strong>
+                              <p className="muted">{item.detail}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                    <div className="button-row wrap">
+                      <button
+                        className="button secondary"
+                        onClick={resumeReview}
+                        disabled={reviewCounts.needs_work + reviewCounts.unreviewed === 0}
+                      >
+                        {t("resumeReview")}
+                      </button>
+                      <button
+                        className="button secondary"
+                        onClick={() => openReviewQueue("needs_work")}
+                        disabled={reviewCounts.needs_work === 0}
+                      >
+                        {t("openNextNeedsWork")}
+                      </button>
+                      <button
+                        className="button secondary"
+                        onClick={() => openReviewQueue("unreviewed")}
+                        disabled={reviewCounts.unreviewed === 0}
+                      >
+                        {t("openNextUnreviewed")}
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+              </>
+            )
           ) : null}
 
           {activeTab === "speakers" ? (
@@ -2261,7 +2437,12 @@ export function JobWorkspacePage() {
 
           {activeTab === "preview" ? (
             <>
-              <h2>{t("workspacePreview")}</h2>
+              <div className="section-heading">
+                <div>
+                  <h2>{t("workspacePreview")}</h2>
+                  <p className="muted">{t("workspacePreviewBody")}</p>
+                </div>
+              </div>
               <div className="checklist-panel">
                 <strong>{t("completionChecklist")}</strong>
                 <div className="checklist-list">
@@ -2407,8 +2588,17 @@ export function JobWorkspacePage() {
           ) : null}
         </div>
 
-        <aside className="panel stack">
-          <h2>Job summary</h2>
+        <aside className={`panel stack${showStudioShell ? " workspace-sidebar" : ""}`}>
+          {showStudioShell ? (
+            <div className="section-heading">
+              <div>
+                <p className="eyebrow">{t("workspaceSummaryEyebrow")}</p>
+                <h2>{t("workspaceSummaryTitle")}</h2>
+              </div>
+            </div>
+          ) : (
+            <h2>Job summary</h2>
+          )}
           <div className="checklist-panel">
             <strong>{t("shipStatus")}</strong>
             <div className="status-grid">
@@ -2452,12 +2642,12 @@ export function JobWorkspacePage() {
             </div>
           ) : null}
           <div className="summary-row">
-            <span>Mode</span>
-            <strong>{job.mode}</strong>
+            <span>{t("uploadMode")}</span>
+            <strong>{formatDisplayToken(job.mode)}</strong>
           </div>
           <div className="summary-row">
-            <span>Status</span>
-            <strong>{job.status}</strong>
+            <span>{t("jobStatusLabel")}</span>
+            <strong>{formatDisplayToken(job.status)}</strong>
           </div>
           <div className="summary-row">
             <span>{t("workspaceExpires")}</span>
@@ -2536,5 +2726,15 @@ export function JobWorkspacePage() {
         </aside>
       </div>
     </section>
+  );
+
+  if (!showStudioShell) {
+    return workspaceBody;
+  }
+
+  return (
+    <StudioWorkspaceShell job={job} showTtsPlayer={showTtsPlayer} t={t}>
+      {workspaceBody}
+    </StudioWorkspaceShell>
   );
 }

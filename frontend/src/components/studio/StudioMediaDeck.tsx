@@ -1,6 +1,8 @@
+import type { TranslationKey } from "../../i18n/translations";
+
 type Props = {
   showTtsPlayer: boolean;
-  t: (key: string) => string;
+  t: (key: TranslationKey) => string;
 };
 
 export function StudioMediaDeck({ showTtsPlayer, t }: Props) {

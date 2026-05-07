@@ -89,85 +89,88 @@ vi.mock("../api/client", () => ({
   uploadVoiceSampleToWorkspaceSpeaker: uploadVoiceSampleToWorkspaceSpeakerMock,
 }));
 
+const baseJob = {
+  job_id: "job-1",
+  status: "PROCESSING",
+  source_language: "en",
+  target_language: "fr",
+  profile: "default",
+  mode: "studio",
+  ui_locale: "en",
+  is_anonymous: true,
+  account_key: null,
+  access_token: "token",
+  expires_at: null,
+  created_at: "2026-05-07T00:00:00Z",
+  updated_at: "2026-05-07T00:00:00Z",
+  speaker_count: 2,
+  segment_count: 12,
+  estimated_dubbed_duration_seconds: 95,
+  progress: {
+    current_stage: "SPEAKER_REFINE",
+    current_status: "PROCESSING",
+    current_action: "Reviewing speaker ranges",
+    completed_stages: ["DIARIZE"],
+    pending_stage: "ASR",
+    requires_review: true,
+  },
+  preview: {
+    status: "PENDING",
+    uri: null,
+    is_watermarked: true,
+  },
+  unlock: {
+    payment_status: "PENDING",
+    unlock_status: "LOCKED",
+    full_result_locked: true,
+  },
+  quote: {
+    currency: "USD",
+    pricing_stage: "estimated",
+    dubbed_duration_seconds: 95,
+    cloned_speaker_count: 0,
+    available_credits: 0,
+    dubbing_charge: 1.43,
+    cloning_charge: 0,
+    credits_applied: 0,
+    total_charge: 1.43,
+    amount_due: 1.43,
+  },
+};
+
+const baseJobDetail = {
+  job_id: "job-1",
+  status: "PROCESSING",
+  source_language: "en",
+  target_language: "fr",
+  profile: "default",
+  mode: "studio",
+  ui_locale: "en",
+  is_anonymous: true,
+  account_key: null,
+  access_token: "token",
+  expires_at: null,
+  preview_status: "PENDING",
+  preview_asset_id: null,
+  preview_uri: null,
+  preview_is_watermarked: true,
+  payment_status: "PENDING",
+  unlock_status: "LOCKED",
+  full_result_locked: true,
+  assets: [],
+  speakers: [],
+  segments: [],
+  tasks: [],
+};
+
 describe("JobWorkspacePage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
 
     window.history.pushState({}, "", "/jobs/job-1?access_token=token");
 
-    getWorkspaceJobMock.mockResolvedValue({
-      job_id: "job-1",
-      status: "PROCESSING",
-      source_language: "en",
-      target_language: "fr",
-      profile: "default",
-      mode: "studio",
-      ui_locale: "en",
-      is_anonymous: true,
-      account_key: null,
-      access_token: "token",
-      expires_at: null,
-      created_at: "2026-05-07T00:00:00Z",
-      updated_at: "2026-05-07T00:00:00Z",
-      speaker_count: 2,
-      segment_count: 12,
-      estimated_dubbed_duration_seconds: 95,
-      progress: {
-        current_stage: "SPEAKER_REFINE",
-        current_status: "PROCESSING",
-        current_action: "Reviewing speaker ranges",
-        completed_stages: ["DIARIZE"],
-        pending_stage: "ASR",
-        requires_review: true,
-      },
-      preview: {
-        status: "PENDING",
-        uri: null,
-        is_watermarked: true,
-      },
-      unlock: {
-        payment_status: "PENDING",
-        unlock_status: "LOCKED",
-        full_result_locked: true,
-      },
-      quote: {
-        currency: "USD",
-        pricing_stage: "estimated",
-        dubbed_duration_seconds: 95,
-        cloned_speaker_count: 0,
-        available_credits: 0,
-        dubbing_charge: 1.43,
-        cloning_charge: 0,
-        credits_applied: 0,
-        total_charge: 1.43,
-        amount_due: 1.43,
-      },
-    });
-
-    getWorkspaceJobDetailMock.mockResolvedValue({
-      job_id: "job-1",
-      status: "PROCESSING",
-      source_language: "en",
-      target_language: "fr",
-      profile: "default",
-      mode: "studio",
-      ui_locale: "en",
-      is_anonymous: true,
-      account_key: null,
-      access_token: "token",
-      expires_at: null,
-      preview_status: "PENDING",
-      preview_asset_id: null,
-      preview_uri: null,
-      preview_is_watermarked: true,
-      payment_status: "PENDING",
-      unlock_status: "LOCKED",
-      full_result_locked: true,
-      assets: [],
-      speakers: [],
-      segments: [],
-      tasks: [],
-    });
+    getWorkspaceJobMock.mockResolvedValue(baseJob);
+    getWorkspaceJobDetailMock.mockResolvedValue(baseJobDetail);
 
     listCreditPacksMock.mockResolvedValue([]);
     getCreditWalletMock.mockResolvedValue(null);
@@ -182,5 +185,22 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByText(/step 1/i)).toBeInTheDocument();
     expect(screen.getByText(/diarization and segmentation/i)).toBeInTheDocument();
     expect(screen.getByText(/original audio/i)).toBeInTheDocument();
+  });
+
+  it("keeps non-studio jobs on the legacy workspace frame", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByRole("heading", { name: /job-1/i })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /dubbing studio workspace/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/studio steps/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/studio media/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /job summary/i })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /status and delivery/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /overview/i })).toBeInTheDocument();
   });
 });

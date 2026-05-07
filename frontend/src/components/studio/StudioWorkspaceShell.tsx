@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 
+import type { TranslationKey } from "../../i18n/translations";
 import { deriveStudioCurrentStep } from "../../lib/studioWorkflow";
 import type { WorkspaceJobView } from "../../types";
 import { StudioActionBar } from "./StudioActionBar";
@@ -11,7 +12,7 @@ type Props = {
   job: WorkspaceJobView;
   children: ReactNode;
   showTtsPlayer: boolean;
-  t: (key: string) => string;
+  t: (key: TranslationKey) => string;
 };
 
 export function StudioWorkspaceShell({ job, children, showTtsPlayer, t }: Props) {

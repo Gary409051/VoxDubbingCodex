@@ -1,5 +1,7 @@
+import type { TranslationKey } from "../../i18n/translations";
+
 type Props = {
-  t: (key: string) => string;
+  t: (key: TranslationKey) => string;
 };
 
 export function StudioActionBar({ t }: Props) {

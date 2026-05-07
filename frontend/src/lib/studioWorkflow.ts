@@ -1,3 +1,4 @@
+import type { TranslationKey } from "../i18n/translations";
 import type { WorkspaceJobView } from "../types";
 
 export type StudioStepId =
@@ -13,17 +14,18 @@ export type StudioStepState = "locked" | "ready" | "processing" | "complete" | "
 export type StudioStepDefinition = {
   id: StudioStepId;
   index: number;
-  labelKey: string;
-  titleKey: string;
+  kickerKey: TranslationKey;
+  labelKey: TranslationKey;
+  titleKey: TranslationKey;
 };
 
 export const STUDIO_STEPS: StudioStepDefinition[] = [
-  { id: "diarization", index: 1, labelKey: "studioStep1Label", titleKey: "studioStep1Title" },
-  { id: "transcription", index: 2, labelKey: "studioStep2Label", titleKey: "studioStep2Title" },
-  { id: "translation", index: 3, labelKey: "studioStep3Label", titleKey: "studioStep3Title" },
-  { id: "voices", index: 4, labelKey: "studioStep4Label", titleKey: "studioStep4Title" },
-  { id: "review", index: 5, labelKey: "studioStep5Label", titleKey: "studioStep5Title" },
-  { id: "unlock", index: 6, labelKey: "studioStep6Label", titleKey: "studioStep6Title" },
+  { id: "diarization", index: 1, kickerKey: "studioStep1Kicker", labelKey: "studioStep1Label", titleKey: "studioStep1Title" },
+  { id: "transcription", index: 2, kickerKey: "studioStep2Kicker", labelKey: "studioStep2Label", titleKey: "studioStep2Title" },
+  { id: "translation", index: 3, kickerKey: "studioStep3Kicker", labelKey: "studioStep3Label", titleKey: "studioStep3Title" },
+  { id: "voices", index: 4, kickerKey: "studioStep4Kicker", labelKey: "studioStep4Label", titleKey: "studioStep4Title" },
+  { id: "review", index: 5, kickerKey: "studioStep5Kicker", labelKey: "studioStep5Label", titleKey: "studioStep5Title" },
+  { id: "unlock", index: 6, kickerKey: "studioStep6Kicker", labelKey: "studioStep6Label", titleKey: "studioStep6Title" },
 ];
 
 function stageIncludes(stageText: string, values: string[]) {

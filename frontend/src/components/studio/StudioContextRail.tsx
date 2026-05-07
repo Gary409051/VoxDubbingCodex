@@ -1,8 +1,9 @@
+import type { TranslationKey } from "../../i18n/translations";
 import type { WorkspaceJobView } from "../../types";
 
 type Props = {
   job: WorkspaceJobView;
-  t: (key: string) => string;
+  t: (key: TranslationKey) => string;
 };
 
 export function StudioContextRail({ job, t }: Props) {
