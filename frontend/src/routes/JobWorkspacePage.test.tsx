@@ -1,0 +1,186 @@
+import { screen } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+import { renderWithProviders } from "../test/renderWithProviders";
+import { JobWorkspacePage } from "./JobWorkspacePage";
+
+const {
+  applySavedVoiceToWorkspaceSpeakerMock,
+  applySourceVoiceToWorkspaceSpeakerMock,
+  applyWorkspaceSegmentToFinalMixMock,
+  completeCreditPackCheckoutMock,
+  completeWorkspaceCheckoutMock,
+  getAccountWorkspaceMock,
+  getCreditWalletMock,
+  getWorkspaceDiarizationPreviewMock,
+  getWorkspaceDiarizationReviewMock,
+  getWorkspaceJobDetailMock,
+  getWorkspaceJobMock,
+  getWorkspaceJobSettingsMock,
+  getWorkspaceSegmentWorkbenchMock,
+  listCreditPacksMock,
+  mergeWorkspaceSegmentMock,
+  regenerateWorkspaceSegmentMock,
+  resetRecommendedVoiceToWorkspaceSpeakerMock,
+  saveWorkspaceSpeakerVoiceMock,
+  splitWorkspaceSegmentMock,
+  startCreditPackCheckoutMock,
+  startWorkspaceCheckoutMock,
+  updateWorkspaceDiarizationReviewMock,
+  updateWorkspaceJobSettingsMock,
+  updateWorkspaceSegmentReviewStatusMock,
+  updateWorkspaceSegmentWorkbenchMock,
+  uploadVoiceSampleToWorkspaceSpeakerMock,
+} = vi.hoisted(() => ({
+  applySavedVoiceToWorkspaceSpeakerMock: vi.fn(),
+  applySourceVoiceToWorkspaceSpeakerMock: vi.fn(),
+  applyWorkspaceSegmentToFinalMixMock: vi.fn(),
+  completeCreditPackCheckoutMock: vi.fn(),
+  completeWorkspaceCheckoutMock: vi.fn(),
+  getAccountWorkspaceMock: vi.fn(),
+  getCreditWalletMock: vi.fn(),
+  getWorkspaceDiarizationPreviewMock: vi.fn(),
+  getWorkspaceDiarizationReviewMock: vi.fn(),
+  getWorkspaceJobDetailMock: vi.fn(),
+  getWorkspaceJobMock: vi.fn(),
+  getWorkspaceJobSettingsMock: vi.fn(),
+  getWorkspaceSegmentWorkbenchMock: vi.fn(),
+  listCreditPacksMock: vi.fn(),
+  mergeWorkspaceSegmentMock: vi.fn(),
+  regenerateWorkspaceSegmentMock: vi.fn(),
+  resetRecommendedVoiceToWorkspaceSpeakerMock: vi.fn(),
+  saveWorkspaceSpeakerVoiceMock: vi.fn(),
+  splitWorkspaceSegmentMock: vi.fn(),
+  startCreditPackCheckoutMock: vi.fn(),
+  startWorkspaceCheckoutMock: vi.fn(),
+  updateWorkspaceDiarizationReviewMock: vi.fn(),
+  updateWorkspaceJobSettingsMock: vi.fn(),
+  updateWorkspaceSegmentReviewStatusMock: vi.fn(),
+  updateWorkspaceSegmentWorkbenchMock: vi.fn(),
+  uploadVoiceSampleToWorkspaceSpeakerMock: vi.fn(),
+}));
+
+vi.mock("../api/client", () => ({
+  applySavedVoiceToWorkspaceSpeaker: applySavedVoiceToWorkspaceSpeakerMock,
+  applySourceVoiceToWorkspaceSpeaker: applySourceVoiceToWorkspaceSpeakerMock,
+  applyWorkspaceSegmentToFinalMix: applyWorkspaceSegmentToFinalMixMock,
+  completeCreditPackCheckout: completeCreditPackCheckoutMock,
+  completeWorkspaceCheckout: completeWorkspaceCheckoutMock,
+  getAccountWorkspace: getAccountWorkspaceMock,
+  getCreditWallet: getCreditWalletMock,
+  getWorkspaceDiarizationPreview: getWorkspaceDiarizationPreviewMock,
+  getWorkspaceDiarizationReview: getWorkspaceDiarizationReviewMock,
+  getWorkspaceJob: getWorkspaceJobMock,
+  getWorkspaceJobDetail: getWorkspaceJobDetailMock,
+  getWorkspaceJobSettings: getWorkspaceJobSettingsMock,
+  getWorkspaceSegmentWorkbench: getWorkspaceSegmentWorkbenchMock,
+  listCreditPacks: listCreditPacksMock,
+  mergeWorkspaceSegment: mergeWorkspaceSegmentMock,
+  regenerateWorkspaceSegment: regenerateWorkspaceSegmentMock,
+  resetRecommendedVoiceToWorkspaceSpeaker: resetRecommendedVoiceToWorkspaceSpeakerMock,
+  saveWorkspaceSpeakerVoice: saveWorkspaceSpeakerVoiceMock,
+  splitWorkspaceSegment: splitWorkspaceSegmentMock,
+  startCreditPackCheckout: startCreditPackCheckoutMock,
+  startWorkspaceCheckout: startWorkspaceCheckoutMock,
+  updateWorkspaceDiarizationReview: updateWorkspaceDiarizationReviewMock,
+  updateWorkspaceJobSettings: updateWorkspaceJobSettingsMock,
+  updateWorkspaceSegmentReviewStatus: updateWorkspaceSegmentReviewStatusMock,
+  updateWorkspaceSegmentWorkbench: updateWorkspaceSegmentWorkbenchMock,
+  uploadVoiceSampleToWorkspaceSpeaker: uploadVoiceSampleToWorkspaceSpeakerMock,
+}));
+
+describe("JobWorkspacePage", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+
+    window.history.pushState({}, "", "/jobs/job-1?access_token=token");
+
+    getWorkspaceJobMock.mockResolvedValue({
+      job_id: "job-1",
+      status: "PROCESSING",
+      source_language: "en",
+      target_language: "fr",
+      profile: "default",
+      mode: "studio",
+      ui_locale: "en",
+      is_anonymous: true,
+      account_key: null,
+      access_token: "token",
+      expires_at: null,
+      created_at: "2026-05-07T00:00:00Z",
+      updated_at: "2026-05-07T00:00:00Z",
+      speaker_count: 2,
+      segment_count: 12,
+      estimated_dubbed_duration_seconds: 95,
+      progress: {
+        current_stage: "TRANSCRIBE",
+        current_status: "PROCESSING",
+        current_action: "Preparing transcript",
+        completed_stages: ["DIARIZE"],
+        pending_stage: "TRANSLATE",
+        requires_review: true,
+      },
+      preview: {
+        status: "PENDING",
+        uri: null,
+        is_watermarked: true,
+      },
+      unlock: {
+        payment_status: "PENDING",
+        unlock_status: "LOCKED",
+        full_result_locked: true,
+      },
+      quote: {
+        currency: "USD",
+        pricing_stage: "estimated",
+        dubbed_duration_seconds: 95,
+        cloned_speaker_count: 0,
+        available_credits: 0,
+        dubbing_charge: 1.43,
+        cloning_charge: 0,
+        credits_applied: 0,
+        total_charge: 1.43,
+        amount_due: 1.43,
+      },
+    });
+
+    getWorkspaceJobDetailMock.mockResolvedValue({
+      job_id: "job-1",
+      status: "PROCESSING",
+      source_language: "en",
+      target_language: "fr",
+      profile: "default",
+      mode: "studio",
+      ui_locale: "en",
+      is_anonymous: true,
+      account_key: null,
+      access_token: "token",
+      expires_at: null,
+      preview_status: "PENDING",
+      preview_asset_id: null,
+      preview_uri: null,
+      preview_is_watermarked: true,
+      payment_status: "PENDING",
+      unlock_status: "LOCKED",
+      full_result_locked: true,
+      assets: [],
+      speakers: [],
+      segments: [],
+      tasks: [],
+    });
+
+    listCreditPacksMock.mockResolvedValue([]);
+    getCreditWalletMock.mockResolvedValue(null);
+  });
+
+  it("shows the studio step rail and media shell for studio jobs", async () => {
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByRole("heading", { name: /dubbing studio workspace/i })).toBeInTheDocument();
+    expect(screen.getByText(/step 1/i)).toBeInTheDocument();
+    expect(screen.getByText(/diarization and segmentation/i)).toBeInTheDocument();
+    expect(screen.getByText(/original audio/i)).toBeInTheDocument();
+  });
+});

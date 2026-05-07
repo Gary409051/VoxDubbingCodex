@@ -1,0 +1,19 @@
+type Props = {
+  t: (key: string) => string;
+};
+
+export function StudioActionBar({ t }: Props) {
+  return (
+    <div className="studio-action-bar" role="toolbar" aria-label="Studio actions">
+      <button type="button" className="button secondary">
+        {t("studioBack")}
+      </button>
+      <button type="button" className="button secondary">
+        {t("studioSaveDraft")}
+      </button>
+      <button type="button" className="button primary">
+        {t("studioApproveContinue")}
+      </button>
+    </div>
+  );
+}
