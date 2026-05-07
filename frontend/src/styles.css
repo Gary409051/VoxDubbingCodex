@@ -1171,6 +1171,21 @@ audio {
   gap: 18px;
 }
 
+.step-one-toolbar {
+  display: grid;
+  grid-template-columns: minmax(140px, 180px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: end;
+}
+
+.step-one-action-row {
+  justify-content: flex-start;
+}
+
+.step-one-action-row .button {
+  flex: 1 1 220px;
+}
+
 .step-two-reading,
 .step-two-editor {
   gap: 18px;
@@ -1695,6 +1710,11 @@ audio {
     grid-template-columns: 1fr;
   }
 
+  .step-one-toolbar {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+
   .step-two-layout {
     grid-template-columns: 1fr;
   }
@@ -1827,6 +1847,14 @@ audio {
     height: 34px;
   }
 
+  .step-one-editor {
+    order: 1;
+  }
+
+  .step-one-roster {
+    order: 2;
+  }
+
   .page-shell {
     padding: 20px 16px 28px;
   }
@@ -1926,6 +1954,21 @@ audio {
     padding: 0 8px;
   }
 
+  .studio-waveform-range-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+  }
+
+  .studio-waveform-range-controls .button {
+    width: 100%;
+  }
+
+  .studio-segment-handle-row {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
   .studio-step {
     gap: 10px;
     padding: 10px 12px;
@@ -1944,5 +1987,15 @@ audio {
   .studio-step-trail {
     padding: 2px 7px;
     font-size: 10px;
+  }
+
+  .step-one-action-row {
+    display: grid;
+    grid-template-columns: 1fr;
+    width: 100%;
+  }
+
+  .step-one-action-row .button {
+    width: 100%;
   }
 }

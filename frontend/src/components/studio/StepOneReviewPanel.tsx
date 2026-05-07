@@ -62,7 +62,7 @@ export function StepOneReviewPanel({
       </div>
 
       <div className="step-one-editor panel stack">
-        <div className="step-one-form-grid">
+        <div className="step-one-toolbar">
           <label className="stack">
             <span>{t("expectedSpeakers")}</span>
             <input
@@ -75,29 +75,24 @@ export function StepOneReviewPanel({
             />
           </label>
 
-          <label className="stack step-one-notes">
-            <span>{t("reviewNotes")}</span>
-            <textarea value={draft.notes} onChange={(event) => onNotesChange?.(event.target.value)} />
-          </label>
-        </div>
-
-        <div className="button-row wrap">
-          <button
-            type="button"
-            className="button secondary"
-            onClick={() => selectedSpeakerId && onMergeSpeaker?.(selectedSpeakerId)}
-            disabled={!selectedSpeakerId}
-          >
-            {t("stepOneMergeNext")}
-          </button>
-          <button
-            type="button"
-            className="button secondary"
-            onClick={() => selectedSpeakerId && onDeleteSpeaker?.(selectedSpeakerId)}
-            disabled={!selectedSpeakerId}
-          >
-            {t("stepOneDeleteSpeaker")}
-          </button>
+          <div className="button-row wrap step-one-action-row">
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => selectedSpeakerId && onMergeSpeaker?.(selectedSpeakerId)}
+              disabled={!selectedSpeakerId}
+            >
+              {t("stepOneMergeNext")}
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => selectedSpeakerId && onDeleteSpeaker?.(selectedSpeakerId)}
+              disabled={!selectedSpeakerId}
+            >
+              {t("stepOneDeleteSpeaker")}
+            </button>
+          </div>
         </div>
 
         <div className="step-one-segment-list stack">
@@ -124,6 +119,11 @@ export function StepOneReviewPanel({
             </button>
           ))}
         </div>
+
+        <label className="stack step-one-notes">
+          <span>{t("reviewNotes")}</span>
+          <textarea value={draft.notes} onChange={(event) => onNotesChange?.(event.target.value)} />
+        </label>
       </div>
     </section>
   );
