@@ -13,38 +13,50 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <Link to="/" className="brand">
-          {t("brand")}
-        </Link>
+        <div className="topbar-primary">
+          <Link to="/" className="brand brand-lockup">
+            <span className="brand-mark" aria-hidden="true">
+              VD
+            </span>
+            <span className="brand-copy">
+              <strong>{t("brand")}</strong>
+              <span>{t("appTagline")}</span>
+            </span>
+          </Link>
+          <nav className="primary-nav" aria-label="Primary">
+            <Link to="/jobs/new">{t("navNewJob")}</Link>
+            <Link to="/pricing">{t("navPricing")}</Link>
+          </nav>
+        </div>
         <div className="topbar-actions">
           <label className="locale-switcher">
-            <span>UI</span>
+            <span className="locale-switcher-label">UI</span>
             <select value={locale} onChange={(event) => setLocale(event.target.value as typeof locale)}>
               <option value="en">English</option>
               <option value="zh-Hans">简体中文</option>
             </select>
           </label>
-          <Link to="/jobs/new">{t("navNewJob")}</Link>
-          <Link to="/pricing">{t("navPricing")}</Link>
-          <Link to="/terms">{t("navTerms")}</Link>
-          <Link to="/privacy">{t("navPrivacy")}</Link>
-          <Link to="/disclaimer">{t("navDisclaimer")}</Link>
           {accountKey ? (
             <>
-              <Link to={`/accounts/${encodeURIComponent(accountKey)}`}>{t("navAccount")}</Link>
+              <Link className="account-pill" to={`/accounts/${encodeURIComponent(accountKey)}`}>
+                <span className="account-pill-label">{t("navAccount")}</span>
+                <strong>{accountKey}</strong>
+              </Link>
               <button className="button secondary" type="button" onClick={() => clearStoredAccountKey()}>
                 {t("navSignOut")}
               </button>
             </>
           ) : (
-            <Link to="/signin">{t("navSignIn")}</Link>
+            <Link className="button secondary topbar-link" to="/signin">
+              {t("navSignIn")}
+            </Link>
           )}
         </div>
       </header>
       <main className="page-shell">{children}</main>
-      <footer className="page-footer">
+      <footer className="page-footer" role="contentinfo">
+        <p className="footer-copy">{t("footerStudioNote")}</p>
         <div className="footer-links">
-          <Link to="/pricing">{t("navPricing")}</Link>
           <Link to="/terms">{t("navTerms")}</Link>
           <Link to="/privacy">{t("navPrivacy")}</Link>
           <Link to="/disclaimer">{t("navDisclaimer")}</Link>
