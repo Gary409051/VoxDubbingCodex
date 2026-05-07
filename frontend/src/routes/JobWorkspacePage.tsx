@@ -31,6 +31,13 @@ import {
 } from "../api/client";
 import { StepOneContextRail } from "../components/studio/StepOneContextRail";
 import { StepOneReviewPanel } from "../components/studio/StepOneReviewPanel";
+import { StepFourContextRail } from "../components/studio/StepFourContextRail";
+import {
+  StepFourVoicePanel,
+  type StepFourSavedVoiceOption,
+  type StepFourSelectedSpeakerCard,
+  type StepFourSpeakerOption,
+} from "../components/studio/StepFourVoicePanel";
 import { StepThreeContextRail } from "../components/studio/StepThreeContextRail";
 import { StepThreeTranslationPanel } from "../components/studio/StepThreeTranslationPanel";
 import { StepTwoContextRail } from "../components/studio/StepTwoContextRail";
@@ -45,6 +52,7 @@ import {
   removeSpeakerAndReassignSegments,
   type StepOneDraft,
 } from "../lib/studioStepOne";
+import { buildStepFourDraft, selectStepFourSegment, type StepFourDraft } from "../lib/studioStepFour";
 import { buildStepThreeDraft, type StepThreeDraft } from "../lib/studioStepThree";
 import { buildStepTwoDraft, type StepTwoDraft } from "../lib/studioStepTwo";
 import { deriveStudioCurrentStep } from "../lib/studioWorkflow";
@@ -268,6 +276,9 @@ export function JobWorkspacePage() {
   const [diarizationReview, setDiarizationReview] = useState<DiarizationReviewUpdate | null>(null);
   const [stepOneDraft, setStepOneDraft] = useState<StepOneDraft | null>(null);
   const [stepOneSaving, setStepOneSaving] = useState(false);
+  const [stepFourDraft, setStepFourDraft] = useState<StepFourDraft | null>(null);
+  const [stepFourSaving, setStepFourSaving] = useState(false);
+  const [stepFourWorkbench, setStepFourWorkbench] = useState<SegmentWorkbenchView | null>(null);
   const [stepThreeDraft, setStepThreeDraft] = useState<StepThreeDraft | null>(null);
   const [stepThreeSaving, setStepThreeSaving] = useState(false);
   const [stepThreeWorkbench, setStepThreeWorkbench] = useState<SegmentWorkbenchView | null>(null);
@@ -277,6 +288,8 @@ export function JobWorkspacePage() {
   const [playbackRange, setPlaybackRange] = useState({ start: 0, end: 0 });
   const [selectedStepOneSpeakerId, setSelectedStepOneSpeakerId] = useState<string | null>(null);
   const [selectedStepOneSegmentId, setSelectedStepOneSegmentId] = useState<string | null>(null);
+  const [selectedStepFourSegmentId, setSelectedStepFourSegmentId] = useState<string | null>(null);
+  const [selectedStepFourSpeakerId, setSelectedStepFourSpeakerId] = useState<string | null>(null);
   const [selectedStepThreeSegmentId, setSelectedStepThreeSegmentId] = useState<string | null>(null);
   const [selectedStepTwoSegmentId, setSelectedStepTwoSegmentId] = useState<string | null>(null);
   const [jobSettings, setJobSettings] = useState<WorkspaceJobSettings | null>(null);
@@ -605,6 +618,33 @@ export function JobWorkspacePage() {
   }, [currentStudioStep, detail, selectedStepThreeSegmentId]);
 
   useEffect(() => {
+    if (currentStudioStep !== "voices" || !detail) {
+      return;
+    }
+
+    const nextDraft = buildStepFourDraft(detail.segments);
+    const nextSelectedSegmentId = selectedStepFourSegmentId ?? nextDraft.selectedSegmentId;
+    const selectedRow = nextDraft.rows.find((row) => row.segmentId === nextSelectedSegmentId) ?? nextDraft.rows[0] ?? null;
+    const selectedSpeakerId = selectedRow?.speakerId ?? detail.speakers[0]?.speaker_id ?? null;
+
+    setStepFourDraft({
+      ...nextDraft,
+      selectedSegmentId: selectedRow?.segmentId ?? null,
+      emotionHint: selectedRow?.recommendedEmotion ?? "",
+      toneHint: selectedRow?.recommendedTone ?? "",
+      isDirty: false,
+    });
+    setSelectedStepFourSegmentId(selectedRow?.segmentId ?? null);
+    setSelectedStepFourSpeakerId(selectedSpeakerId);
+    if (selectedRow) {
+      setPlaybackRange({
+        start: selectedRow.startSeconds,
+        end: selectedRow.endSeconds,
+      });
+    }
+  }, [currentStudioStep, detail, selectedStepFourSegmentId]);
+
+  useEffect(() => {
     let cancelled = false;
 
     const loadStepTwoWorkbench = async () => {
@@ -695,6 +735,63 @@ export function JobWorkspacePage() {
       cancelled = true;
     };
   }, [accessToken, currentStudioStep, jobId, selectedStepThreeSegmentId]);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const loadStepFourWorkbench = async () => {
+      if (currentStudioStep !== "voices" || !selectedStepFourSegmentId) {
+        setStepFourWorkbench(null);
+        return;
+      }
+
+      try {
+        const nextWorkbench = await getWorkspaceSegmentWorkbench(jobId, selectedStepFourSegmentId, accessToken);
+        if (cancelled) {
+          return;
+        }
+
+        setStepFourWorkbench(nextWorkbench);
+        setStepFourDraft((current) => {
+          if (!current) return current;
+          const persistedEmotion = resolvedExpressionValue(
+            nextWorkbench.draft.tts_emotion_hint,
+            nextWorkbench.expression_summary,
+            "emotion_hint",
+          );
+          const persistedTone = resolvedExpressionValue(
+            nextWorkbench.draft.tts_tone_hint,
+            nextWorkbench.expression_summary,
+            "tone_hint",
+          );
+          return {
+            ...current,
+            rows: current.rows.map((row) =>
+              row.segmentId === selectedStepFourSegmentId
+                ? {
+                    ...row,
+                    ttsAudioUri: nextWorkbench.tts_audio.uri ?? row.ttsAudioUri,
+                  }
+                : row,
+            ),
+            selectedSegmentId: selectedStepFourSegmentId,
+            emotionHint: persistedEmotion,
+            toneHint: persistedTone,
+            isDirty: false,
+          };
+        });
+      } catch (loadError) {
+        if (!cancelled) {
+          setError(loadError instanceof Error ? loadError.message : "Failed to load Step 4 voice controls.");
+        }
+      }
+    };
+
+    void loadStepFourWorkbench();
+    return () => {
+      cancelled = true;
+    };
+  }, [accessToken, currentStudioStep, jobId, selectedStepFourSegmentId]);
 
   useEffect(() => {
     if (!job || !stepOneDraft?.isDirty || job.mode !== "studio") {
@@ -823,6 +920,61 @@ export function JobWorkspacePage() {
     return () => window.clearTimeout(timeoutId);
   }, [currentStudioStep, job, selectedStepThreeSegmentId, stepThreeDraft, stepThreeWorkbench]);
 
+  useEffect(() => {
+    if (
+      !job
+      || currentStudioStep !== "voices"
+      || !stepFourDraft?.isDirty
+      || !selectedStepFourSegmentId
+      || !stepFourWorkbench
+    ) {
+      return;
+    }
+
+    const draftEmotion = stepFourDraft.emotionHint;
+    const draftTone = stepFourDraft.toneHint;
+    const timeoutId = window.setTimeout(async () => {
+      setStepFourSaving(true);
+      try {
+        const updated = await updateWorkspaceSegmentWorkbench(
+          job.job_id,
+          selectedStepFourSegmentId,
+          {
+            corrected_text: stepFourWorkbench.draft.corrected_text,
+            translated_text: stepFourWorkbench.draft.translated_text,
+            tts_emotion_hint: draftEmotion,
+            tts_tone_hint: draftTone,
+            notes: stepFourWorkbench.draft.notes,
+          },
+          job.access_token ?? undefined,
+        );
+        setStepFourWorkbench(updated);
+        setStepFourDraft((current) => {
+          if (!current || current.selectedSegmentId !== selectedStepFourSegmentId) {
+            return current;
+          }
+          return {
+            ...current,
+            rows: current.rows.map((row) =>
+              row.segmentId === selectedStepFourSegmentId
+                ? { ...row, ttsAudioUri: updated.tts_audio.uri ?? row.ttsAudioUri }
+                : row,
+            ),
+            emotionHint: draftEmotion,
+            toneHint: draftTone,
+            isDirty: false,
+          };
+        });
+      } catch (saveError) {
+        setError(saveError instanceof Error ? saveError.message : "Failed to autosave Step 4 draft.");
+      } finally {
+        setStepFourSaving(false);
+      }
+    }, 500);
+
+    return () => window.clearTimeout(timeoutId);
+  }, [currentStudioStep, job, selectedStepFourSegmentId, stepFourDraft, stepFourWorkbench]);
+
   const expiryLabel = useMemo(() => {
     if (!job?.expires_at) return "—";
     return new Date(job.expires_at).toLocaleString();
@@ -928,6 +1080,21 @@ export function JobWorkspacePage() {
     });
   }
 
+  function handleSelectStepFourSegment(segmentId: string) {
+    const row = stepFourDraft?.rows.find((item) => item.segmentId === segmentId) ?? null;
+    setSelectedStepFourSegmentId(segmentId);
+    if (row) {
+      setPlaybackRange({
+        start: row.startSeconds,
+        end: row.endSeconds,
+      });
+    }
+    setStepFourDraft((current) => (current ? selectStepFourSegment(current, segmentId) : current));
+    if (row?.speakerId) {
+      setSelectedStepFourSpeakerId(row.speakerId);
+    }
+  }
+
   function handleStepTwoEditorChange(nextValue: string) {
     setStepTwoDraft((current) => {
       if (!current || !current.selectedSegmentId) {
@@ -957,6 +1124,34 @@ export function JobWorkspacePage() {
           row.segmentId === current.selectedSegmentId ? { ...row, displayText: nextValue } : row,
         ),
         editorText: nextValue,
+        isDirty: true,
+      };
+    });
+  }
+
+  function handleStepFourEmotionChange(nextValue: string) {
+    setStepFourDraft((current) => {
+      if (!current || !current.selectedSegmentId) {
+        return current;
+      }
+
+      return {
+        ...current,
+        emotionHint: nextValue,
+        isDirty: true,
+      };
+    });
+  }
+
+  function handleStepFourToneChange(nextValue: string) {
+    setStepFourDraft((current) => {
+      if (!current || !current.selectedSegmentId) {
+        return current;
+      }
+
+      return {
+        ...current,
+        toneHint: nextValue,
         isDirty: true,
       };
     });
@@ -1054,6 +1249,52 @@ export function JobWorkspacePage() {
     }
   }
 
+  async function persistStepFourDraft() {
+    if (
+      !job
+      || !stepFourDraft
+      || !stepFourDraft.selectedSegmentId
+      || !stepFourWorkbench
+    ) {
+      return;
+    }
+
+    setStepFourSaving(true);
+    try {
+      const updated = await updateWorkspaceSegmentWorkbench(
+        job.job_id,
+        stepFourDraft.selectedSegmentId,
+        {
+          corrected_text: stepFourWorkbench.draft.corrected_text,
+          translated_text: stepFourWorkbench.draft.translated_text,
+          tts_emotion_hint: stepFourDraft.emotionHint,
+          tts_tone_hint: stepFourDraft.toneHint,
+          notes: stepFourWorkbench.draft.notes,
+        },
+        job.access_token ?? undefined,
+      );
+      setStepFourWorkbench(updated);
+      setStepFourDraft((current) => {
+        if (!current || current.selectedSegmentId !== stepFourDraft.selectedSegmentId) {
+          return current;
+        }
+        return {
+          ...current,
+          rows: current.rows.map((row) =>
+            row.segmentId === stepFourDraft.selectedSegmentId
+              ? { ...row, ttsAudioUri: updated.tts_audio.uri ?? row.ttsAudioUri }
+              : row,
+          ),
+          isDirty: false,
+        };
+      });
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Failed to save Step 4 draft.");
+    } finally {
+      setStepFourSaving(false);
+    }
+  }
+
   async function handleSaveStepOneDraft() {
     if (!job || !stepOneDraft) return;
     setStepOneSaving(true);
@@ -1120,6 +1361,20 @@ export function JobWorkspacePage() {
       setDetail(refreshedDetail);
     } catch (refreshError) {
       setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 3 state.");
+    }
+  }
+
+  async function handleApproveStepFour() {
+    await persistStepFourDraft();
+    try {
+      const [refreshedJob, refreshedDetail] = await Promise.all([
+        getWorkspaceJob(jobId, accessToken),
+        getWorkspaceJobDetail(jobId, accessToken),
+      ]);
+      setJob(refreshedJob);
+      setDetail(refreshedDetail);
+    } catch (refreshError) {
+      setError(refreshError instanceof Error ? refreshError.message : "Failed to refresh Step 4 state.");
     }
   }
 
@@ -1778,11 +2033,18 @@ export function JobWorkspacePage() {
 
   const showStudioShell = job.mode === "studio";
   const showTtsPlayer =
-    activeTab === "preview" || activeTab === "workbench" || selectedWorkbenchSegmentId !== null;
+    currentStudioStep === "voices"
+    || currentStudioStep === "review"
+    || currentStudioStep === "unlock"
+    || activeTab === "preview"
+    || activeTab === "workbench"
+    || selectedWorkbenchSegmentId !== null;
   const selectedStepOneSpeaker =
     stepOneDraft?.speakers.find((speaker) => speaker.speaker_id === selectedStepOneSpeakerId) ?? null;
   const selectedStepOneSegment =
     stepOneDraft?.segments.find((segment) => segment.segment_id === selectedStepOneSegmentId) ?? null;
+  const selectedStepFourRow =
+    stepFourDraft?.rows.find((row) => row.segmentId === selectedStepFourSegmentId) ?? null;
   const speakerColorById = new Map(
     (diarizationPreview?.speakers ?? []).map((speaker) => [speaker.speaker_id, speaker.color] as const),
   );
@@ -1936,7 +2198,151 @@ export function JobWorkspacePage() {
         })),
       }
     : undefined;
-  const studioWaveform = stepOneWaveform ?? stepTwoWaveform ?? stepThreeWaveform;
+  const stepFourWaveform = showStudioShell && currentStudioStep === "voices" && stepFourDraft && diarizationPreview
+    ? {
+        durationSeconds: diarizationPreview.duration_seconds,
+        points: diarizationPreview.waveform.points,
+        range: playbackRange,
+        onRangeChange: setPlaybackRange,
+        speakerLanes: Array.from(
+          stepFourDraft.rows.reduce((accumulator, row) => {
+            if (!row.speakerId) return accumulator;
+            const current = accumulator.get(row.speakerId);
+            if (!current) {
+              accumulator.set(row.speakerId, {
+                id: row.speakerId,
+                left: diarizationPreview.duration_seconds > 0 ? (row.startSeconds / diarizationPreview.duration_seconds) * 100 : 0,
+                width:
+                  diarizationPreview.duration_seconds > 0
+                    ? Math.max(3, ((row.endSeconds - row.startSeconds) / diarizationPreview.duration_seconds) * 100)
+                    : 3,
+                color: speakerColorById.get(row.speakerId) ?? "#6c8dff",
+                label: row.speakerId,
+              });
+              return accumulator;
+            }
+
+            const nextStart = Math.min((current.left / 100) * diarizationPreview.duration_seconds, row.startSeconds);
+            const nextEnd = Math.max(
+              ((current.left + current.width) / 100) * diarizationPreview.duration_seconds,
+              row.endSeconds,
+            );
+            accumulator.set(row.speakerId, {
+              ...current,
+              left: diarizationPreview.duration_seconds > 0 ? (nextStart / diarizationPreview.duration_seconds) * 100 : 0,
+              width:
+                diarizationPreview.duration_seconds > 0
+                  ? Math.max(3, ((nextEnd - nextStart) / diarizationPreview.duration_seconds) * 100)
+                  : 3,
+            });
+            return accumulator;
+          }, new Map<string, { id: string; left: number; width: number; color: string; label: string }>()),
+        ).map(([, lane]) => lane),
+        segmentLanes: stepFourDraft.rows.map((row) => ({
+          id: row.segmentId,
+          left: diarizationPreview.duration_seconds > 0 ? (row.startSeconds / diarizationPreview.duration_seconds) * 100 : 0,
+          width:
+            diarizationPreview.duration_seconds > 0
+              ? Math.max(3, ((row.endSeconds - row.startSeconds) / diarizationPreview.duration_seconds) * 100)
+              : 3,
+          color: speakerColorById.get(row.speakerId ?? "") ?? "#6c8dff",
+          label: row.segmentId,
+          selected: row.segmentId === selectedStepFourSegmentId,
+        })),
+      }
+    : undefined;
+  const studioWaveform = stepOneWaveform ?? stepTwoWaveform ?? stepThreeWaveform ?? stepFourWaveform;
+
+  const stepFourSpeakerOptions: StepFourSpeakerOption[] = (detail?.speakers ?? []).map((speaker) => {
+    const currentVoiceProfile = speaker.voice_profile ?? null;
+    const recommendedVoiceProfile = speaker.recommended_voice_profile ?? null;
+    const voiceAssignment = speaker.voice_assignment ?? null;
+    const ownedRows = (stepFourDraft?.rows ?? []).filter((row) => row.speakerId === speaker.speaker_id);
+    const totalDurationSeconds = ownedRows.reduce((sum, row) => sum + (row.endSeconds - row.startSeconds), 0);
+
+    return {
+      speakerId: speaker.speaker_id,
+      label: speaker.label,
+      color: speakerColorById.get(speaker.speaker_id) ?? "#6c8dff",
+      segmentCount: ownedRows.length,
+      totalDurationLabel: formatDuration(totalDurationSeconds),
+      currentVoiceId: String(currentVoiceProfile?.voice_id ?? "—"),
+      currentVoiceSource: currentVoiceSourceLabel(currentVoiceProfile, job.is_anonymous, t),
+      currentVoiceRetention: currentVoiceRetentionLabel(currentVoiceProfile, job.is_anonymous, t),
+      currentVoiceNote: currentVoiceRetentionNote(currentVoiceProfile, job.is_anonymous, t) || null,
+      recommendedVoiceId: recommendedVoiceProfile ? String(recommendedVoiceProfile.voice_id ?? "—") : null,
+      recommendedVoiceSource: recommendedVoiceProfile
+        ? currentVoiceSourceLabel(recommendedVoiceProfile, job.is_anonymous, t)
+        : null,
+      recommendationSource: voiceAssignment ? recommendationStrategyLabel(voiceAssignment, t) : null,
+      recommendationReason: recommendationReasonText(voiceAssignment) || null,
+      isUsingRecommended: sameVoiceProfile(currentVoiceProfile, recommendedVoiceProfile),
+    };
+  });
+
+  const stepFourSelectedSpeakerBase =
+    stepFourSpeakerOptions.find((speaker) => speaker.speakerId === selectedStepFourSpeakerId) ?? null;
+  const stepFourSelectedSpeaker: StepFourSelectedSpeakerCard | null = stepFourSelectedSpeakerBase
+    ? (() => {
+        const sourceFilter = speakerVoiceSourceFilters[stepFourSelectedSpeakerBase.speakerId] ?? "all";
+        const languageFilter = speakerVoiceLanguageFilters[stepFourSelectedSpeakerBase.speakerId] ?? "all";
+        const availableVoiceLanguages = Array.from(
+          new Set(
+            savedVoices
+              .map((voice) => (voice.preferred_language ?? "").trim())
+              .filter((value) => value.length > 0),
+          ),
+        ).sort();
+        const filteredSavedVoices: StepFourSavedVoiceOption[] = savedVoices
+          .filter((voice) => sourceFilter === "all" || voice.source_type === sourceFilter)
+          .filter(
+            (voice) =>
+              languageFilter === "all"
+              || (voice.preferred_language ?? "").trim().toLowerCase() === languageFilter.toLowerCase(),
+          )
+          .sort((left, right) => {
+            const leftLanguageMatch =
+              (left.preferred_language ?? "").trim().toLowerCase() === job.target_language.toLowerCase() ? 1 : 0;
+            const rightLanguageMatch =
+              (right.preferred_language ?? "").trim().toLowerCase() === job.target_language.toLowerCase() ? 1 : 0;
+            if (leftLanguageMatch !== rightLanguageMatch) return rightLanguageMatch - leftLanguageMatch;
+            const leftSpeakerMatch = left.source_speaker_id === stepFourSelectedSpeakerBase.speakerId ? 1 : 0;
+            const rightSpeakerMatch = right.source_speaker_id === stepFourSelectedSpeakerBase.speakerId ? 1 : 0;
+            if (leftSpeakerMatch !== rightSpeakerMatch) return rightSpeakerMatch - leftSpeakerMatch;
+            return left.label.localeCompare(right.label);
+          })
+          .map((voice) => ({
+            savedVoiceId: voice.saved_voice_id,
+            label: voice.label,
+            sourceLabel: savedVoiceSourceLabel(voice.source_type, t),
+            preferredLanguage: voice.preferred_language,
+            tags: voice.tags,
+            previewText: voice.preview_text,
+            referenceAudioUri: voice.reference_audio_uri,
+            isSelected: speakerVoiceSelections[stepFourSelectedSpeakerBase.speakerId] === voice.saved_voice_id,
+            isBestMatch:
+              (voice.preferred_language ?? "").trim().toLowerCase() === job.target_language.toLowerCase()
+              || voice.source_speaker_id === stepFourSelectedSpeakerBase.speakerId,
+          }));
+
+        return {
+          ...stepFourSelectedSpeakerBase,
+          uploadLabel: speakerUploadLabels[stepFourSelectedSpeakerBase.speakerId] ?? stepFourSelectedSpeakerBase.label,
+          uploadPreviewText: speakerUploadPreviewTexts[stepFourSelectedSpeakerBase.speakerId] ?? "",
+          uploadFileName: speakerUploadFiles[stepFourSelectedSpeakerBase.speakerId]?.name ?? null,
+          isRecording: recordingSpeakerId === stepFourSelectedSpeakerBase.speakerId,
+          canResetRecommended: Boolean(
+            stepFourSelectedSpeakerBase.recommendedVoiceId && !stepFourSelectedSpeakerBase.isUsingRecommended,
+          ),
+          canSaveToAccount: Boolean(job.account_key),
+          selectedSavedVoiceId: speakerVoiceSelections[stepFourSelectedSpeakerBase.speakerId] ?? "",
+          sourceFilter,
+          languageFilter,
+          availableVoiceLanguages,
+          filteredSavedVoices,
+        };
+      })()
+    : null;
 
   const workspaceTabs = (
     <div className="workspace-tabs">
@@ -2034,6 +2440,65 @@ export function JobWorkspacePage() {
                   editorText={stepThreeDraft.editorText}
                   onSelectSegment={handleSelectStepThreeSegment}
                   onEditorTextChange={handleStepThreeEditorChange}
+                />
+              ) : currentStudioStep === "voices" && stepFourDraft ? (
+                <StepFourVoicePanel
+                  speakers={stepFourSpeakerOptions}
+                  selectedSpeakerId={selectedStepFourSpeakerId}
+                  selectedSpeaker={stepFourSelectedSpeaker}
+                  onSelectSpeaker={setSelectedStepFourSpeakerId}
+                  onUseSourceSpeaker={(speakerId) => {
+                    void handleApplySourceVoice(speakerId);
+                  }}
+                  onResetRecommendedVoice={(speakerId) => {
+                    void handleResetRecommendedVoice(speakerId);
+                  }}
+                  onSaveSpeakerVoice={(speakerId) => {
+                    const speaker = stepFourSpeakerOptions.find((item) => item.speakerId === speakerId);
+                    void handleSaveSpeakerVoice(speakerId, speaker?.label ?? speakerId);
+                  }}
+                  onSavedVoiceSelect={(speakerId, savedVoiceId) => {
+                    setSelectedStepFourSpeakerId(speakerId);
+                    setSpeakerVoiceSelections((current) => ({ ...current, [speakerId]: savedVoiceId }));
+                  }}
+                  onSavedVoiceSourceFilterChange={(speakerId, value) => {
+                    setSpeakerVoiceSourceFilters((current) => ({ ...current, [speakerId]: value }));
+                  }}
+                  onSavedVoiceLanguageFilterChange={(speakerId, value) => {
+                    setSpeakerVoiceLanguageFilters((current) => ({ ...current, [speakerId]: value }));
+                  }}
+                  onApplySavedVoice={(speakerId) => {
+                    void handleApplySavedVoice(speakerId);
+                  }}
+                  onUploadLabelChange={(speakerId, value) => {
+                    setSpeakerUploadLabels((current) => ({ ...current, [speakerId]: value }));
+                  }}
+                  onUploadPreviewTextChange={(speakerId, value) => {
+                    setSpeakerUploadPreviewTexts((current) => ({ ...current, [speakerId]: value }));
+                  }}
+                  onUploadFileChange={(speakerId, file) => {
+                    setSpeakerUploadFiles((current) => ({ ...current, [speakerId]: file }));
+                  }}
+                  onUploadAndApplySample={(speakerId) => {
+                    const speaker = stepFourSpeakerOptions.find((item) => item.speakerId === speakerId);
+                    void handleUploadAndApplySample(speakerId, speaker?.label ?? speakerId);
+                  }}
+                  onStartRecording={(speakerId) => {
+                    void handleStartSpeakerRecording(speakerId);
+                  }}
+                  onStopRecording={() => {
+                    handleStopSpeakerRecording();
+                  }}
+                  onClearRecording={(speakerId) => {
+                    clearSpeakerUploadState(speakerId);
+                  }}
+                  rows={stepFourDraft.rows}
+                  selectedSegmentId={selectedStepFourSegmentId}
+                  emotionHint={stepFourDraft.emotionHint}
+                  toneHint={stepFourDraft.toneHint}
+                  onSelectSegment={handleSelectStepFourSegment}
+                  onEmotionHintChange={handleStepFourEmotionChange}
+                  onToneHintChange={handleStepFourToneChange}
                 />
               ) : (
               <>
@@ -3580,6 +4045,8 @@ export function JobWorkspacePage() {
       job={job}
       showTtsPlayer={showTtsPlayer}
       t={t}
+      originalAudioUri={diarizationPreview?.source_audio_uri ?? null}
+      generatedAudioUri={stepFourWorkbench?.tts_audio.uri ?? selectedStepFourRow?.ttsAudioUri ?? workbench?.tts_audio.uri ?? null}
       originalWaveform={studioWaveform}
       contextRail={
         currentStudioStep === "diarization" && stepOneDraft ? (
@@ -3592,6 +4059,14 @@ export function JobWorkspacePage() {
           <StepTwoContextRail rows={stepTwoDraft.rows} selectedSegmentId={selectedStepTwoSegmentId} />
         ) : currentStudioStep === "translation" && stepThreeDraft ? (
           <StepThreeContextRail rows={stepThreeDraft.rows} selectedSegmentId={selectedStepThreeSegmentId} />
+        ) : currentStudioStep === "voices" && stepFourDraft ? (
+          <StepFourContextRail
+            speakers={stepFourSpeakerOptions}
+            selectedSpeakerId={selectedStepFourSpeakerId}
+            rows={stepFourDraft.rows}
+            selectedSegmentId={selectedStepFourSegmentId}
+            ttsReady={Boolean(stepFourWorkbench?.tts_audio.uri ?? selectedStepFourRow?.ttsAudioUri)}
+          />
         ) : undefined
       }
       actionBar={
@@ -3634,6 +4109,19 @@ export function JobWorkspacePage() {
                     void handleApproveStepThree();
                   },
                 }
+              : currentStudioStep === "voices"
+                ? {
+                    saveDisabled: !stepFourDraft || !stepFourWorkbench || stepFourSaving,
+                    approveDisabled: !stepFourDraft || !stepFourWorkbench || stepFourSaving,
+                    saveLabel: stepFourSaving ? t("working") : t("studioSaveDraft"),
+                    approveLabel: stepFourSaving ? t("working") : t("studioApproveContinue"),
+                    onSave: () => {
+                      void persistStepFourDraft();
+                    },
+                    onApprove: () => {
+                      void handleApproveStepFour();
+                    },
+                  }
           : undefined
       }
     >

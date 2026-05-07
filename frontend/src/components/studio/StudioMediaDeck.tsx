@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 import type { TranslationKey } from "../../i18n/translations";
 import { StudioWaveform, type StudioWaveformLane, type StudioWaveformRange } from "./StudioWaveform";
 
@@ -15,6 +17,8 @@ type Props = {
   showTtsPlayer: boolean;
   t: (key: TranslationKey) => string;
   originalWaveform?: OriginalWaveformProps;
+  originalAudioUri?: string | null;
+  generatedAudioUri?: string | null;
 };
 
 const defaultRange: StudioWaveformRange = { start: 4, end: 12 };
@@ -28,7 +32,15 @@ const defaultSegmentLanes: StudioWaveformLane[] = [
   { id: "segment-2", left: 52, width: 26, color: "#f0bc62", label: "Segment 2" },
 ];
 
-export function StudioMediaDeck({ showTtsPlayer, t, originalWaveform }: Props) {
+export function StudioMediaDeck({
+  showTtsPlayer,
+  t,
+  originalWaveform,
+  originalAudioUri,
+  generatedAudioUri,
+}: Props) {
+  const originalAudioRef = useRef<HTMLAudioElement | null>(null);
+  const generatedAudioRef = useRef<HTMLAudioElement | null>(null);
   const waveform = originalWaveform ?? {
     durationSeconds: 30,
     points: defaultPoints,
@@ -38,6 +50,14 @@ export function StudioMediaDeck({ showTtsPlayer, t, originalWaveform }: Props) {
     speakerLanes: defaultSpeakerLanes,
     segmentLanes: defaultSegmentLanes,
   };
+
+  function handleAudioPlay(source: "original" | "generated") {
+    if (source === "original") {
+      generatedAudioRef.current?.pause();
+      return;
+    }
+    originalAudioRef.current?.pause();
+  }
 
   return (
     <section className="studio-media-deck" aria-label={t("studioMediaAriaLabel")}>
@@ -52,13 +72,45 @@ export function StudioMediaDeck({ showTtsPlayer, t, originalWaveform }: Props) {
         segmentLanes={waveform.segmentLanes}
       />
 
+      <div className="studio-player-card panel stack">
+        <div className="studio-player-header">
+          <strong>{t("studioOriginalAudio")}</strong>
+          <span className="muted">{t("studioExclusivePlaybackNote")}</span>
+        </div>
+        {originalAudioUri ? (
+          <audio
+            ref={originalAudioRef}
+            aria-label={t("studioOriginalAudio")}
+            className="studio-audio-player"
+            controls
+            preload="metadata"
+            src={originalAudioUri}
+            onPlay={() => handleAudioPlay("original")}
+          />
+        ) : (
+          <p className="muted">{t("studioOriginalAudioPending")}</p>
+        )}
+      </div>
+
       {showTtsPlayer ? (
         <div className="studio-player-card panel stack">
           <div className="studio-player-header">
             <strong>{t("studioGeneratedAudio")}</strong>
             <span className="muted">{t("studioExclusivePlaybackNote")}</span>
           </div>
-          <div className="waveform-placeholder secondary" aria-hidden="true" />
+          {generatedAudioUri ? (
+            <audio
+              ref={generatedAudioRef}
+              aria-label={t("studioGeneratedAudio")}
+              className="studio-audio-player"
+              controls
+              preload="metadata"
+              src={generatedAudioUri}
+              onPlay={() => handleAudioPlay("generated")}
+            />
+          ) : (
+            <p className="muted">{t("studioGeneratedAudioPending")}</p>
+          )}
         </div>
       ) : null}
     </section>

@@ -159,7 +159,22 @@ const baseJobDetail = {
   unlock_status: "LOCKED",
   full_result_locked: true,
   assets: [],
-  speakers: [],
+  speakers: [
+    {
+      speaker_id: "spk-1",
+      label: "Speaker 1",
+      voice_profile: { voice_id: "voice-1", voice_origin: "fish_audio_catalog" },
+      recommended_voice_profile: { voice_id: "voice-1", voice_origin: "fish_audio_catalog" },
+      voice_assignment: { assignment_strategy: "canonical-speaker-hints", fish_model_title: "French lead" },
+    },
+    {
+      speaker_id: "spk-2",
+      label: "Speaker 2",
+      voice_profile: { voice_id: "voice-2", voice_origin: "fish_audio_catalog" },
+      recommended_voice_profile: { voice_id: "voice-2", voice_origin: "fish_audio_catalog" },
+      voice_assignment: { assignment_strategy: "canonical-speaker-hints", fish_model_title: "French support" },
+    },
+  ],
   segments: [
     {
       segment_id: "seg-1",
@@ -170,9 +185,9 @@ const baseJobDetail = {
       review_status: "unreviewed",
       source_text: "Hello there",
       source_text_raw: "Hello there",
-      expression_summary: null,
+      expression_summary: { emotion_hint: "warm", tone_hint: "steady" },
       translated_text: "Bonjour",
-      tts_audio_uri: null,
+      tts_audio_uri: "/tts/seg-1.wav",
       alignment_summary: null,
     },
     {
@@ -184,7 +199,7 @@ const baseJobDetail = {
       review_status: "unreviewed",
       source_text: "How are you",
       source_text_raw: "How are you",
-      expression_summary: null,
+      expression_summary: { emotion_hint: "bright", tone_hint: "light" },
       translated_text: "Comment ca va",
       tts_audio_uri: null,
       alignment_summary: null,
@@ -210,12 +225,12 @@ const baseWorkbench = {
   draft: {
     corrected_text: "",
     translated_text: "",
-    tts_emotion_hint: "",
-    tts_tone_hint: "",
+    tts_emotion_hint: "warm",
+    tts_tone_hint: "steady",
     notes: "",
   },
   source_audio: { asset_id: null, uri: null },
-  tts_audio: { asset_id: null, uri: null },
+  tts_audio: { asset_id: "asset-1", uri: "/tts/seg-1.wav" },
   aligned_audio: { asset_id: null, uri: null },
   history: [],
 };
@@ -293,7 +308,7 @@ describe("JobWorkspacePage", () => {
     expect(await screen.findByRole("heading", { name: /dubbing studio workspace/i })).toBeInTheDocument();
     expect(screen.getByText(/step 1/i)).toBeInTheDocument();
     expect(screen.getByText(/diarization and segmentation/i)).toBeInTheDocument();
-    expect(screen.getByText(/original audio/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/studio media/i)).toBeInTheDocument();
     expect(await screen.findByText(/review speakers first, then tighten segment boundaries/i)).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /merge with next speaker/i })).toBeInTheDocument();
   });
@@ -352,6 +367,27 @@ describe("JobWorkspacePage", () => {
 
     expect(await screen.findByText(/review translated lines before dubbing/i)).toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /translation text/i })).toBeInTheDocument();
+  });
+
+  it("shows the voice and tts checkpoint when the studio workflow reaches step 4", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "VOICE_ONBOARD",
+        pending_stage: "TTS",
+        requires_review: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/assign one voice per speaker/i)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /emotion hint/i })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /tone hint/i })).toBeInTheDocument();
+    expect(screen.getByLabelText(/generated audio/i)).toBeInTheDocument();
   });
 
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
