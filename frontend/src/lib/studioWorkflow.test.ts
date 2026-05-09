@@ -185,4 +185,24 @@ describe("deriveStudioCurrentStep", () => {
 
     expect(deriveStudioCurrentStep(job)).toBe("review");
   });
+
+  it("keeps the active checkpoint when review is still required even if a preview URI exists", () => {
+    const job = buildJob({
+      progress: {
+        current_stage: "TRANSCRIPT_CORRECT",
+        current_status: "PENDING",
+        current_action: "Review transcription",
+        completed_stages: ["DIARIZE", "ASR"],
+        pending_stage: "TRANSLATE",
+        requires_review: true,
+      },
+      preview: {
+        status: "READY",
+        uri: "https://example.com/stale-preview.mp3",
+        is_watermarked: true,
+      },
+    });
+
+    expect(deriveStudioCurrentStep(job)).toBe("transcription");
+  });
 });

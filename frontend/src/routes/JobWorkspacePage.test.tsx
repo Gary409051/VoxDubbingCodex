@@ -507,6 +507,31 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByRole("textbox", { name: /transcript text/i })).toBeInTheDocument();
   });
 
+  it("keeps the transcription checkpoint visible when a playable preview exists but review is still required", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "TRANSCRIPT_CORRECT",
+        pending_stage: "TRANSLATE",
+        requires_review: true,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp3",
+        is_watermarked: true,
+      },
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/review transcript text before translation/i)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /transcript text/i })).toBeInTheDocument();
+    expect(screen.queryByText(/controlled preview/i)).not.toBeInTheDocument();
+  });
+
   it("shows the translation checkpoint when the studio workflow is in translation review", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({
       ...baseJob,

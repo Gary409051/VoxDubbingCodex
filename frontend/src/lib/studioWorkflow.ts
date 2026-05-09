@@ -50,11 +50,11 @@ export function deriveStudioCurrentStep(job: WorkspaceJobView): StudioStepId {
   const pendingStage = String(job.progress.pending_stage ?? "").toUpperCase();
   const completedStages = job.progress.completed_stages.map((stage) => stage.toUpperCase());
   const previewReady = job.preview.status === "READY" && Boolean(job.preview.uri);
+  const currentStep = deriveStageStep(currentStage);
 
   if (job.unlock.unlock_status === "UNLOCKED") return "unlock";
+  if (job.progress.requires_review && currentStep) return currentStep;
   if (previewReady) return "review";
-
-  const currentStep = deriveStageStep(currentStage);
   if (currentStep) return currentStep;
 
   const pendingStep = deriveStageStep(pendingStage);
