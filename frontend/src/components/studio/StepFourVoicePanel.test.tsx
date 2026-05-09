@@ -120,6 +120,9 @@ describe("StepFourVoicePanel", () => {
     renderWithProviders(<Harness />);
 
     expect(screen.getByRole("heading", { name: /voices and tts/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /voice assignment/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /saved voice library/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /sample source/i })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: /current expression line/i })).toHaveTextContent("Bonjour");
     await user.click(screen.getByRole("button", { name: /comment ca va/i }));
 

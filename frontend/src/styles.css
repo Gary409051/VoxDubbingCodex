@@ -1016,6 +1016,25 @@ audio {
   gap: 18px;
 }
 
+.step-four-speaker-detail-grid {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.step-four-detail-card {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(18, 23, 35, 0.82);
+}
+
+.step-four-detail-card:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
 .step-four-expression-layout {
   grid-template-columns: minmax(320px, 1.05fr) minmax(0, 0.95fr);
 }
@@ -1768,9 +1787,13 @@ audio {
     grid-template-columns: 1fr;
   }
 
-  .step-four-speaker-detail,
+  .step-four-speaker-detail-grid,
   .step-four-expression-editor {
     order: 1;
+  }
+
+  .step-four-speaker-detail-grid {
+    grid-template-columns: 1fr;
   }
 
   .step-four-speaker-roster,

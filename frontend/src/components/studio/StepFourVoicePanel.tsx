@@ -149,8 +149,14 @@ export function StepFourVoicePanel({
         </div>
 
         {selectedSpeaker ? (
-          <div className="step-four-speaker-detail">
-            <div className="speaker-library-panel stack">
+          <div className="step-four-speaker-detail-grid">
+            <section className="step-four-detail-card stack">
+              <div className="section-heading">
+                <div>
+                  <h3>{t("stepFourVoiceAssignmentTitle")}</h3>
+                  <p className="muted">{t("stepFourVoiceAssignmentBody")}</p>
+                </div>
+              </div>
               <div className="summary-row">
                 <span>{t("voiceSourceCurrent")}</span>
                 <strong>{selectedSpeaker.currentVoiceId}</strong>
@@ -164,10 +170,25 @@ export function StepFourVoicePanel({
                 <strong>{selectedSpeaker.currentVoiceRetention}</strong>
               </div>
               {selectedSpeaker.currentVoiceNote ? <p className="muted">{selectedSpeaker.currentVoiceNote}</p> : null}
-            </div>
+              <div className="button-row wrap">
+                <button className="button secondary" onClick={() => onUseSourceSpeaker(selectedSpeaker.speakerId)}>
+                  {t("useSourceSpeaker")}
+                </button>
+                {selectedSpeaker.canResetRecommended ? (
+                  <button className="button secondary" onClick={() => onResetRecommendedVoice(selectedSpeaker.speakerId)}>
+                    {t("resetRecommendedVoice")}
+                  </button>
+                ) : null}
+                {selectedSpeaker.canSaveToAccount ? (
+                  <button className="button secondary" onClick={() => onSaveSpeakerVoice(selectedSpeaker.speakerId)}>
+                    {t("saveSpeakerVoice")}
+                  </button>
+                ) : null}
+              </div>
+            </section>
 
             {selectedSpeaker.recommendedVoiceId ? (
-              <div className="speaker-library-panel stack">
+              <section className="step-four-detail-card stack">
                 <div className="summary-row">
                   <span>{t("recommendedVoice")}</span>
                   <strong>
@@ -186,86 +207,81 @@ export function StepFourVoicePanel({
                     <span>{selectedSpeaker.recommendationReason}</span>
                   </div>
                 ) : null}
-              </div>
+              </section>
             ) : null}
 
-            <div className="speaker-source-panel stack">
-              <strong>{t("voiceSourceChooser")}</strong>
-              <div className="button-row wrap">
-                <button className="button secondary" onClick={() => onUseSourceSpeaker(selectedSpeaker.speakerId)}>
-                  {t("useSourceSpeaker")}
-                </button>
-                {selectedSpeaker.canResetRecommended ? (
-                  <button className="button secondary" onClick={() => onResetRecommendedVoice(selectedSpeaker.speakerId)}>
-                    {t("resetRecommendedVoice")}
-                  </button>
-                ) : null}
-                {selectedSpeaker.canSaveToAccount ? (
-                  <button className="button secondary" onClick={() => onSaveSpeakerVoice(selectedSpeaker.speakerId)}>
-                    {t("saveSpeakerVoice")}
-                  </button>
-                ) : null}
-              </div>
-
-              {selectedSpeaker.canSaveToAccount ? (
-                <>
-                  <div className="voice-filter-grid">
-                    <label className="stack">
-                      <span>{t("savedVoiceFilterSource")}</span>
-                      <select
-                        className="inline-input"
-                        value={selectedSpeaker.sourceFilter}
-                        onChange={(event) => onSavedVoiceSourceFilterChange(selectedSpeaker.speakerId, event.target.value)}
-                      >
-                        <option value="all">{t("savedVoiceFilterAllSources")}</option>
-                        <option value="source_speaker">{t("savedVoiceSourceSpeaker")}</option>
-                        <option value="uploaded_sample">{t("savedVoiceSourceUploaded")}</option>
-                      </select>
-                    </label>
-                    <label className="stack">
-                      <span>{t("savedVoiceFilterLanguage")}</span>
-                      <select
-                        className="inline-input"
-                        value={selectedSpeaker.languageFilter}
-                        onChange={(event) => onSavedVoiceLanguageFilterChange(selectedSpeaker.speakerId, event.target.value)}
-                      >
-                        <option value="all">{t("savedVoiceFilterAllLanguages")}</option>
-                        {selectedSpeaker.availableVoiceLanguages.map((language) => (
-                          <option key={language} value={language}>
-                            {language}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+            {selectedSpeaker.canSaveToAccount ? (
+              <section className="step-four-detail-card stack">
+                <div className="section-heading">
+                  <div>
+                    <h3>{t("stepFourSavedVoicesTitle")}</h3>
+                    <p className="muted">{t("stepFourSavedVoicesBody")}</p>
                   </div>
+                </div>
+                <div className="voice-filter-grid">
+                  <label className="stack">
+                    <span>{t("savedVoiceFilterSource")}</span>
+                    <select
+                      className="inline-input"
+                      value={selectedSpeaker.sourceFilter}
+                      onChange={(event) => onSavedVoiceSourceFilterChange(selectedSpeaker.speakerId, event.target.value)}
+                    >
+                      <option value="all">{t("savedVoiceFilterAllSources")}</option>
+                      <option value="source_speaker">{t("savedVoiceSourceSpeaker")}</option>
+                      <option value="uploaded_sample">{t("savedVoiceSourceUploaded")}</option>
+                    </select>
+                  </label>
+                  <label className="stack">
+                    <span>{t("savedVoiceFilterLanguage")}</span>
+                    <select
+                      className="inline-input"
+                      value={selectedSpeaker.languageFilter}
+                      onChange={(event) => onSavedVoiceLanguageFilterChange(selectedSpeaker.speakerId, event.target.value)}
+                    >
+                      <option value="all">{t("savedVoiceFilterAllLanguages")}</option>
+                      {selectedSpeaker.availableVoiceLanguages.map((language) => (
+                        <option key={language} value={language}>
+                          {language}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
 
-                  <div className="saved-voice-picker">
-                    {selectedSpeaker.filteredSavedVoices.map((voice) => (
-                      <button
-                        key={voice.savedVoiceId}
-                        type="button"
-                        className={`saved-voice-option ${voice.isSelected ? "selected" : ""}`}
-                        onClick={() => onSavedVoiceSelect(selectedSpeaker.speakerId, voice.savedVoiceId)}
-                      >
-                        <strong>{voice.label}</strong>
-                        <span className="muted">
-                          {voice.sourceLabel}
-                          {voice.preferredLanguage ? ` · ${voice.preferredLanguage}` : ""}
-                        </span>
-                        {voice.previewText ? <span>{voice.previewText}</span> : null}
-                        {voice.isBestMatch ? <span className="review-badge approved">{t("savedVoiceBestMatch")}</span> : null}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="button-row wrap">
-                    <button className="button secondary" onClick={() => onApplySavedVoice(selectedSpeaker.speakerId)}>
-                      {t("applySavedVoice")}
+                <div className="saved-voice-picker">
+                  {selectedSpeaker.filteredSavedVoices.map((voice) => (
+                    <button
+                      key={voice.savedVoiceId}
+                      type="button"
+                      className={`saved-voice-option ${voice.isSelected ? "selected" : ""}`}
+                      onClick={() => onSavedVoiceSelect(selectedSpeaker.speakerId, voice.savedVoiceId)}
+                    >
+                      <strong>{voice.label}</strong>
+                      <span className="muted">
+                        {voice.sourceLabel}
+                        {voice.preferredLanguage ? ` · ${voice.preferredLanguage}` : ""}
+                      </span>
+                      {voice.previewText ? <span>{voice.previewText}</span> : null}
+                      {voice.isBestMatch ? <span className="review-badge approved">{t("savedVoiceBestMatch")}</span> : null}
                     </button>
-                  </div>
-                </>
-              ) : null}
+                  ))}
+                </div>
 
+                <div className="button-row wrap">
+                  <button className="button secondary" onClick={() => onApplySavedVoice(selectedSpeaker.speakerId)}>
+                    {t("applySavedVoice")}
+                  </button>
+                </div>
+              </section>
+            ) : null}
+
+            <section className="step-four-detail-card stack">
+              <div className="section-heading">
+                <div>
+                  <h3>{t("stepFourSampleSourceTitle")}</h3>
+                  <p className="muted">{t("stepFourSampleSourceBody")}</p>
+                </div>
+              </div>
               <label className="stack">
                 <span>{t("voiceSampleLabel")}</span>
                 <input
@@ -311,7 +327,11 @@ export function StepFourVoicePanel({
                   {t("clearRecording")}
                 </button>
               </div>
-            </div>
+            </section>
+{/*
+  The library and sample-source sections intentionally stay separate so voice reuse,
+  fresh cloning, and speaker-level defaults read like distinct decisions instead of one long form.
+*/}
           </div>
         ) : null}
       </div>
