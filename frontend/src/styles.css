@@ -1219,6 +1219,10 @@ audio {
   gap: 18px;
 }
 
+.section-heading--compact {
+  gap: 6px;
+}
+
 .step-two-editor-summary {
   display: grid;
   gap: 8px;

@@ -53,6 +53,8 @@ describe("StepThreeTranslationPanel", () => {
 
     renderWithProviders(<Harness />);
 
+    expect(screen.getByRole("heading", { name: /reading pass/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /current line edit/i })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: /current translation line/i })).toHaveTextContent("Bonjour");
 
     await user.click(screen.getByRole("button", { name: /comment ca va/i }));

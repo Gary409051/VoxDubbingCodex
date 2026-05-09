@@ -47,6 +47,13 @@ export function StepThreeTranslationPanel({
           </div>
         </div>
 
+        <div className="section-heading section-heading--compact">
+          <div>
+            <h3>{t("stepThreeReadingTitle")}</h3>
+            <p className="muted">{t("stepThreeReadingBody")}</p>
+          </div>
+        </div>
+
         <div className="step-three-reading-list" aria-label={t("stepThreeReadingListAriaLabel")}>
           {rows.map((row) => {
             const isSelected = row.segmentId === selectedRow?.segmentId;
@@ -84,8 +91,8 @@ export function StepThreeTranslationPanel({
       <div className="step-three-editor panel stack">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">{t("stepThreeEditorTitle")}</p>
-            <h3>{selectedRow ? selectedRow.segmentId : t("stepThreeNoSegmentSelected")}</h3>
+            <p className="eyebrow">{selectedRow ? selectedRow.segmentId : t("stepThreeNoSegmentSelected")}</p>
+            <h3>{t("stepThreeEditorTitle")}</h3>
             <p className="muted">{t("stepThreeEditorBody")}</p>
           </div>
         </div>

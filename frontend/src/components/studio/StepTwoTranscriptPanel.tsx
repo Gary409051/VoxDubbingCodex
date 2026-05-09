@@ -47,6 +47,13 @@ export function StepTwoTranscriptPanel({
           </div>
         </div>
 
+        <div className="section-heading section-heading--compact">
+          <div>
+            <h3>{t("stepTwoReadingTitle")}</h3>
+            <p className="muted">{t("stepTwoReadingBody")}</p>
+          </div>
+        </div>
+
         <div className="step-two-reading-list" aria-label={t("stepTwoReadingListAriaLabel")}>
           {rows.map((row) => {
             const isSelected = row.segmentId === selectedRow?.segmentId;
@@ -83,8 +90,8 @@ export function StepTwoTranscriptPanel({
       <div className="step-two-editor panel stack">
         <div className="section-heading">
           <div>
-            <p className="eyebrow">{t("stepTwoEditorTitle")}</p>
-            <h3>{selectedRow ? selectedRow.segmentId : t("stepTwoNoSegmentSelected")}</h3>
+            <p className="eyebrow">{selectedRow ? selectedRow.segmentId : t("stepTwoNoSegmentSelected")}</p>
+            <h3>{t("stepTwoEditorTitle")}</h3>
             <p className="muted">{t("stepTwoEditorBody")}</p>
           </div>
         </div>

@@ -51,6 +51,8 @@ describe("StepTwoTranscriptPanel", () => {
 
     renderWithProviders(<Harness />);
 
+    expect(screen.getByRole("heading", { name: /reading pass/i })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /current line edit/i })).toBeInTheDocument();
     const editor = screen.getByRole("textbox", { name: /transcript text/i });
     expect(editor).toHaveValue("Hello there");
     expect(screen.getByRole("group", { name: /current transcript line/i })).toHaveTextContent("Hello there");
