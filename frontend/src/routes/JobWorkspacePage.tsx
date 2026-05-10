@@ -2248,7 +2248,12 @@ export function JobWorkspacePage() {
   }, []);
 
   useEffect(() => {
-    if (currentStudioStep !== "review" || !selectedReviewSegment) return;
+    if (
+      !selectedReviewSegment
+      || (currentStudioStep !== "review" && !(job?.mode === "studio" && activeTab === "preview"))
+    ) {
+      return;
+    }
     setPlaybackRange({
       start: selectedReviewSegment.start_seconds,
       end: selectedReviewSegment.end_seconds,
@@ -2529,7 +2534,11 @@ export function JobWorkspacePage() {
       }
     : undefined;
   const reviewWaveform =
-    showStudioShell && currentStudioStep === "review" && effectiveReviewResultsDraft && diarizationPreview && detail
+    showStudioShell
+    && (currentStudioStep === "review" || shellStudioStep === "unlock")
+    && effectiveReviewResultsDraft
+    && diarizationPreview
+    && detail
       ? {
           durationSeconds: diarizationPreview.duration_seconds,
           points: diarizationPreview.waveform.points,
@@ -4478,6 +4487,15 @@ export function JobWorkspacePage() {
             selectedSegmentId={selectedStepFourSegmentId}
             ttsReady={Boolean(selectedStepFourRow?.ttsAudioUri)}
           />
+        ) : studioUnlockFocus ? (
+          <StepSixUnlockContextRail
+            amountDueLabel={formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}
+            paymentStatus={job.unlock.payment_status}
+            unlockStatus={job.unlock.unlock_status}
+            exportReady={exportReady}
+            fullResultUnlocked={fullResultUnlocked}
+            checkoutReference={checkoutReference}
+          />
         ) : workflowStudioStep === "review" && effectiveReviewResultsDraft ? (
           isStudioReviewWorkbench ? (
             <ReviewRefinementContextRail
@@ -4494,18 +4512,9 @@ export function JobWorkspacePage() {
                 : null
             }
           />
-          ) : studioUnlockFocus ? (
-            <StepSixUnlockContextRail
-              amountDueLabel={formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}
-              paymentStatus={job.unlock.payment_status}
-              unlockStatus={job.unlock.unlock_status}
-              exportReady={exportReady}
-              fullResultUnlocked={fullResultUnlocked}
-              checkoutReference={checkoutReference}
-            />
           ) : (
-          <ReviewResultsContextRail
-            draft={effectiveReviewResultsDraft}
+              <ReviewResultsContextRail
+                draft={effectiveReviewResultsDraft}
             previewReady={previewReady}
             paymentReady={previewReady && reviewComplete}
             previewWatermarked={job.preview.is_watermarked}

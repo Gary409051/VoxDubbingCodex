@@ -827,6 +827,51 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByRole("button", { name: "seg-1" })).toBeInTheDocument();
   });
 
+  it("keeps the unlock context and review waveform visible after payment settles", async () => {
+    getWorkspaceJobMock.mockResolvedValue({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "ALIGN",
+        pending_stage: null,
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+      unlock: {
+        payment_status: "PAID",
+        unlock_status: "UNLOCKED",
+        full_result_locked: false,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValue({
+      ...baseJobDetail,
+      full_result_locked: false,
+      payment_status: "PAID",
+      unlock_status: "UNLOCKED",
+      segments: baseJobDetail.segments.map((segment) => ({
+        ...segment,
+        review_status: "approved",
+        tts_audio_uri: `/tts/${segment.segment_id}.wav`,
+      })),
+      preview_status: "READY",
+      preview_uri: "/preview.mp4",
+      assets: [{ asset_id: "final-video", kind: "FINAL_VIDEO", uri: "/final.mp4" }],
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=preview"],
+    });
+
+    expect(await screen.findByText(/unlock summary/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/payment status/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/ready/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "seg-1" })).toBeInTheDocument();
+  });
+
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
     getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
     getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });
