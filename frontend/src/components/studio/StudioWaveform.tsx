@@ -126,6 +126,32 @@ export function StudioWaveform({
                         onClick={() =>
                           onBoundaryChange(
                             lane.id,
+                            "start",
+                            Number((((lane.left / 100) * durationSeconds) + 0.5).toFixed(1)),
+                          )
+                        }
+                      >
+                        Move {lane.label} start later
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() =>
+                          onBoundaryChange(
+                            lane.id,
+                            "end",
+                            Number(((((lane.left + lane.width) / 100) * durationSeconds) - 0.5).toFixed(1)),
+                          )
+                        }
+                      >
+                        Move {lane.label} end earlier
+                      </button>
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() =>
+                          onBoundaryChange(
+                            lane.id,
                             "end",
                             Number(((((lane.left + lane.width) / 100) * durationSeconds) + 0.5).toFixed(1)),
                           )

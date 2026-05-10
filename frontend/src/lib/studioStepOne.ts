@@ -136,6 +136,36 @@ export function mergeSpeakerForward(draft: StepOneDraft, speakerId: string): Ste
   };
 }
 
+export function mergeSpeakerBackward(draft: StepOneDraft, speakerId: string): StepOneDraft {
+  const speakerIndex = draft.speakers.findIndex((speaker) => speaker.speaker_id === speakerId);
+  if (speakerIndex <= 0) return draft;
+
+  const targetSpeaker = draft.speakers[speakerIndex - 1];
+  const speakers = draft.speakers
+    .filter((speaker) => speaker.speaker_id !== speakerId)
+    .map(cloneSpeaker);
+  const segments = draft.segments.map((segment) => {
+    if (segment.speaker_id !== speakerId) {
+      return cloneSegment(segment);
+    }
+    return retimeSegment({
+      ...segment,
+      speaker_id: targetSpeaker.speaker_id,
+      speaker_label: targetSpeaker.label,
+      color: targetSpeaker.color,
+      metadata: { ...segment.metadata },
+    });
+  });
+
+  return {
+    ...draft,
+    speakers: withSpeakerStats(speakers, segments),
+    segments,
+    expectedSpeakerCount: draft.expectedSpeakerCount === null ? null : Math.max(1, draft.expectedSpeakerCount - 1),
+    isDirty: true,
+  };
+}
+
 export function removeSpeakerAndReassignSegments(draft: StepOneDraft, speakerId: string): StepOneDraft {
   const speakerIndex = draft.speakers.findIndex((speaker) => speaker.speaker_id === speakerId);
   if (speakerIndex === -1 || draft.speakers.length === 1) return draft;
@@ -165,6 +195,39 @@ export function removeSpeakerAndReassignSegments(draft: StepOneDraft, speakerId:
     speakers: withSpeakerStats(speakers, segments),
     segments,
     expectedSpeakerCount: draft.expectedSpeakerCount === null ? null : Math.max(1, draft.expectedSpeakerCount - 1),
+    isDirty: true,
+  };
+}
+
+export function reassignSegmentSpeaker(
+  draft: StepOneDraft,
+  segmentId: string,
+  speakerId: string,
+): StepOneDraft {
+  const speaker = draft.speakers.find((item) => item.speaker_id === speakerId);
+  if (!speaker) return draft;
+
+  let changed = false;
+  const segments = draft.segments.map((segment) => {
+    if (segment.segment_id !== segmentId) {
+      return cloneSegment(segment);
+    }
+    changed = changed || segment.speaker_id !== speakerId;
+    return retimeSegment({
+      ...segment,
+      speaker_id: speaker.speaker_id,
+      speaker_label: speaker.label,
+      color: speaker.color,
+      metadata: { ...segment.metadata },
+    });
+  });
+
+  if (!changed) return draft;
+
+  return {
+    ...draft,
+    speakers: withSpeakerStats(draft.speakers.map(cloneSpeaker), segments),
+    segments,
     isDirty: true,
   };
 }

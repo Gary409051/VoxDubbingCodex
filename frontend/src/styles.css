@@ -1206,7 +1206,32 @@ audio {
 }
 
 .step-one-action-row .button {
-  flex: 1 1 220px;
+  flex: 1 1 180px;
+}
+
+.step-one-focus-card {
+  display: grid;
+  gap: 14px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: rgba(18, 23, 35, 0.82);
+}
+
+.step-one-focus-grid,
+.step-one-boundary-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.step-one-boundary-card {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
 }
 
 .step-two-reading,
@@ -1772,6 +1797,11 @@ audio {
   .step-one-toolbar {
     grid-template-columns: 1fr;
     align-items: stretch;
+  }
+
+  .step-one-focus-grid,
+  .step-one-boundary-grid {
+    grid-template-columns: 1fr;
   }
 
   .step-two-layout {

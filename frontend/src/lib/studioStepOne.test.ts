@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   addSpeakerDraft,
   buildStepOneDraft,
+  mergeSpeakerBackward,
   mergeSpeakerForward,
   moveSegmentBoundary,
+  reassignSegmentSpeaker,
   removeSpeakerAndReassignSegments,
 } from "./studioStepOne";
 import type { DiarizationPreview } from "../types";
@@ -113,6 +115,15 @@ describe("studioStepOne helpers", () => {
     expect(next.segments.every((segment) => segment.speaker_id === "spk-2")).toBe(true);
   });
 
+  it("merges a speaker backward and reassigns its segments to the previous speaker", () => {
+    const draft = buildStepOneDraft(preview);
+    const next = mergeSpeakerBackward(draft, "spk-2");
+
+    expect(next.speakers).toHaveLength(1);
+    expect(next.speakers[0].speaker_id).toBe("spk-1");
+    expect(next.segments.every((segment) => segment.speaker_id === "spk-1")).toBe(true);
+  });
+
   it("removes a speaker and reassigns segments to the previous speaker when available", () => {
     const draft = buildStepOneDraft(preview);
     const next = removeSpeakerAndReassignSegments(draft, "spk-2");
@@ -134,6 +145,17 @@ describe("studioStepOne helpers", () => {
 
     expect(next.speakers.map((speaker) => speaker.speaker_id)).toEqual(["spk-1", "spk-2", "spk-3"]);
     expect(next.expectedSpeakerCount).toBe(3);
+    expect(next.isDirty).toBe(true);
+  });
+
+  it("reassigns a selected segment to a different speaker and refreshes speaker stats", () => {
+    const draft = buildStepOneDraft(preview);
+    const next = reassignSegmentSpeaker(draft, "seg-2", "spk-1");
+
+    expect(next.segments[1].speaker_id).toBe("spk-1");
+    expect(next.segments[1].speaker_label).toBe("Speaker 1");
+    expect(next.speakers.find((speaker) => speaker.speaker_id === "spk-1")?.segment_count).toBe(2);
+    expect(next.speakers.find((speaker) => speaker.speaker_id === "spk-2")?.segment_count).toBe(0);
     expect(next.isDirty).toBe(true);
   });
 });

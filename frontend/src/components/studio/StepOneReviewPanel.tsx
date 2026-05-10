@@ -9,7 +9,14 @@ type Props = {
   onSelectSegment?: (segmentId: string) => void;
   onAddSpeaker?: () => void;
   onDeleteSpeaker?: (speakerId: string) => void;
-  onMergeSpeaker?: (speakerId: string) => void;
+  onMergeSpeakerPrevious?: (speakerId: string) => void;
+  onMergeSpeakerNext?: (speakerId: string) => void;
+  onMoveSegmentBoundary?: (
+    segmentId: string,
+    edge: "start" | "end",
+    direction: "earlier" | "later",
+  ) => void;
+  onReassignSegmentSpeaker?: (segmentId: string, speakerId: string) => void;
   onExpectedSpeakerCountChange?: (value: number | null) => void;
   onNotesChange?: (value: string) => void;
 };
@@ -22,11 +29,16 @@ export function StepOneReviewPanel({
   onSelectSegment,
   onAddSpeaker,
   onDeleteSpeaker,
-  onMergeSpeaker,
+  onMergeSpeakerPrevious,
+  onMergeSpeakerNext,
+  onMoveSegmentBoundary,
+  onReassignSegmentSpeaker,
   onExpectedSpeakerCountChange,
   onNotesChange,
 }: Props) {
   const { t } = useI18n();
+  const selectedSpeaker = draft.speakers.find((speaker) => speaker.speaker_id === selectedSpeakerId) ?? null;
+  const selectedSegment = draft.segments.find((segment) => segment.segment_id === selectedSegmentId) ?? null;
 
   return (
     <section className="step-one-layout">
@@ -79,7 +91,15 @@ export function StepOneReviewPanel({
             <button
               type="button"
               className="button secondary"
-              onClick={() => selectedSpeakerId && onMergeSpeaker?.(selectedSpeakerId)}
+              onClick={() => selectedSpeakerId && onMergeSpeakerPrevious?.(selectedSpeakerId)}
+              disabled={!selectedSpeakerId}
+            >
+              {t("stepOneMergePrevious")}
+            </button>
+            <button
+              type="button"
+              className="button secondary"
+              onClick={() => selectedSpeakerId && onMergeSpeakerNext?.(selectedSpeakerId)}
               disabled={!selectedSpeakerId}
             >
               {t("stepOneMergeNext")}
@@ -94,6 +114,27 @@ export function StepOneReviewPanel({
             </button>
           </div>
         </div>
+
+        {selectedSpeaker ? (
+          <div className="step-one-focus-card">
+            <div className="section-heading section-heading--compact">
+              <div>
+                <h3>{t("stepOneSpeakerFocusTitle")}</h3>
+                <p className="muted">{t("stepOneSpeakerFocusBody")}</p>
+              </div>
+            </div>
+            <div className="step-one-focus-grid">
+              <div className="status-card">
+                <span className="muted">{t("studioContextSegments")}</span>
+                <strong>{selectedSpeaker.segment_count}</strong>
+              </div>
+              <div className="status-card">
+                <span className="muted">{t("stepOneTotalDuration")}</span>
+                <strong>{selectedSpeaker.total_duration_seconds.toFixed(1)}s</strong>
+              </div>
+            </div>
+          </div>
+        ) : null}
 
         <div className="step-one-segment-list stack">
           <div className="section-heading">
@@ -119,6 +160,89 @@ export function StepOneReviewPanel({
             </button>
           ))}
         </div>
+
+        {selectedSegment ? (
+          <div className="step-one-focus-card stack">
+            <div className="section-heading section-heading--compact">
+              <div>
+                <h3>{t("stepOneSegmentFocusTitle")}</h3>
+                <p className="muted">{t("stepOneSegmentFocusBody")}</p>
+              </div>
+            </div>
+
+            <div className="step-one-focus-grid">
+              <div className="status-card">
+                <span className="muted">{t("stepOneCurrentSpeaker")}</span>
+                <strong>{selectedSegment.speaker_label}</strong>
+              </div>
+              <div className="status-card">
+                <span className="muted">{t("studioWaveformPlaybackRange")}</span>
+                <strong>
+                  {selectedSegment.start_seconds.toFixed(1)}s - {selectedSegment.end_seconds.toFixed(1)}s
+                </strong>
+              </div>
+            </div>
+
+            <div className="step-one-boundary-grid">
+              <div className="step-one-boundary-card">
+                <strong>{t("stepOneBoundaryStart")}</strong>
+                <div className="button-row wrap">
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => onMoveSegmentBoundary?.(selectedSegment.segment_id, "start", "earlier")}
+                  >
+                    {t("stepOneBoundaryEarlier")}
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => onMoveSegmentBoundary?.(selectedSegment.segment_id, "start", "later")}
+                  >
+                    {t("stepOneBoundaryLater")}
+                  </button>
+                </div>
+              </div>
+              <div className="step-one-boundary-card">
+                <strong>{t("stepOneBoundaryEnd")}</strong>
+                <div className="button-row wrap">
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => onMoveSegmentBoundary?.(selectedSegment.segment_id, "end", "earlier")}
+                  >
+                    {t("stepOneBoundaryEarlier")}
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => onMoveSegmentBoundary?.(selectedSegment.segment_id, "end", "later")}
+                  >
+                    {t("stepOneBoundaryLater")}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="stack">
+              <strong>{t("stepOneReassignSpeaker")}</strong>
+              <div className="button-row wrap">
+                {draft.speakers.map((speaker) => (
+                  <button
+                    key={speaker.speaker_id}
+                    type="button"
+                    className={`button secondary${speaker.speaker_id === selectedSegment.speaker_id ? " is-selected" : ""}`}
+                    onClick={() => onReassignSegmentSpeaker?.(selectedSegment.segment_id, speaker.speaker_id)}
+                  >
+                    {speaker.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <p className="muted">{t("stepOneDownstreamNotice")}</p>
+          </div>
+        ) : null}
 
         <label className="stack step-one-notes">
           <span>{t("reviewNotes")}</span>

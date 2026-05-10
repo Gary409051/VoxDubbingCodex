@@ -1,3 +1,4 @@
+import { useI18n } from "../../i18n/I18nProvider";
 import type { StepOneDraft } from "../../lib/studioStepOne";
 
 type Props = {
@@ -7,20 +8,21 @@ type Props = {
 };
 
 export function StepOneContextRail({ draft, selectedSpeakerId, selectedSegmentId }: Props) {
+  const { t } = useI18n();
   const speaker = draft.speakers.find((item) => item.speaker_id === selectedSpeakerId) ?? null;
   const segment = draft.segments.find((item) => item.segment_id === selectedSegmentId) ?? null;
 
   return (
     <div className="panel stack compact">
-      <p className="eyebrow">Step 1 context</p>
+      <p className="eyebrow">{t("stepOneContextTitle")}</p>
       {speaker ? (
         <div className="stack compact">
           <strong>{speaker.label}</strong>
-          <span>{speaker.segment_count} segments</span>
-          <span>{speaker.total_duration_seconds.toFixed(1)}s total</span>
+          <span>{speaker.segment_count} {t("studioContextSegments").toLowerCase()}</span>
+          <span>{speaker.total_duration_seconds.toFixed(1)}s {t("stepOneTotalDuration").toLowerCase()}</span>
         </div>
       ) : (
-        <span>Select a speaker to inspect the current lane.</span>
+        <span>{t("stepOneContextSpeakerEmpty")}</span>
       )}
 
       {segment ? (
@@ -29,10 +31,11 @@ export function StepOneContextRail({ draft, selectedSpeakerId, selectedSegmentId
           <span>
             {segment.start_seconds.toFixed(1)}s - {segment.end_seconds.toFixed(1)}s
           </span>
-          <span>{segment.overlap ? "Overlap detected" : "No overlap detected"}</span>
+          <span>{segment.overlap ? t("stepOneOverlapDetected") : t("stepOneNoOverlap")}</span>
+          <span className="muted">{t("stepOneDownstreamNotice")}</span>
         </div>
       ) : (
-        <span>Select a segment to inspect its range.</span>
+        <span>{t("stepOneContextSegmentEmpty")}</span>
       )}
     </div>
   );

@@ -60,5 +60,14 @@ describe("StudioWaveform", () => {
 
     await user.click(screen.getByRole("button", { name: /move segment 1 start earlier/i }));
     expect(onBoundaryChange).toHaveBeenCalledWith("segment-1", "start", 5.5);
+
+    await user.click(screen.getByRole("button", { name: /move segment 1 start later/i }));
+    expect(onBoundaryChange).toHaveBeenCalledWith("segment-1", "start", 6.5);
+
+    await user.click(screen.getByRole("button", { name: /move segment 1 end earlier/i }));
+    expect(onBoundaryChange).toHaveBeenCalledWith("segment-1", "end", 13);
+
+    await user.click(screen.getByRole("button", { name: /move segment 1 end later/i }));
+    expect(onBoundaryChange).toHaveBeenCalledWith("segment-1", "end", 14);
   });
 });

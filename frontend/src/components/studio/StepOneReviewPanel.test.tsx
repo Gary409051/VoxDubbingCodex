@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -6,9 +6,12 @@ import { renderWithProviders } from "../../test/renderWithProviders";
 import { StepOneReviewPanel } from "./StepOneReviewPanel";
 
 describe("StepOneReviewPanel", () => {
-  it("shows diarization editing controls and supports speaker merge", async () => {
+  it("shows diarization editing controls and supports speaker merge and reassignment", async () => {
     const user = userEvent.setup();
-    const onMergeSpeaker = vi.fn();
+    const onMergeSpeakerPrevious = vi.fn();
+    const onMergeSpeakerNext = vi.fn();
+    const onReassignSegmentSpeaker = vi.fn();
+    const onMoveSegmentBoundary = vi.fn();
 
     renderWithProviders(
       <StepOneReviewPanel
@@ -51,12 +54,28 @@ describe("StepOneReviewPanel", () => {
           notes: "",
           isDirty: false,
         }}
-        onMergeSpeaker={onMergeSpeaker}
+        onMergeSpeakerPrevious={onMergeSpeakerPrevious}
+        onMergeSpeakerNext={onMergeSpeakerNext}
+        onReassignSegmentSpeaker={onReassignSegmentSpeaker}
+        onMoveSegmentBoundary={onMoveSegmentBoundary}
       />,
     );
 
+    await user.click(screen.getByRole("button", { name: /merge with previous speaker/i }));
+    expect(onMergeSpeakerPrevious).toHaveBeenCalledWith("spk-1");
+
     await user.click(screen.getByRole("button", { name: /merge with next speaker/i }));
-    expect(onMergeSpeaker).toHaveBeenCalledWith("spk-1");
+    expect(onMergeSpeakerNext).toHaveBeenCalledWith("spk-1");
+
+    const startBoundaryCard = screen.getByText(/start boundary/i).closest(".step-one-boundary-card");
+    expect(startBoundaryCard).not.toBeNull();
+    await user.click(within(startBoundaryCard as HTMLElement).getByRole("button", { name: /later/i }));
+    expect(onMoveSegmentBoundary).toHaveBeenCalledWith("seg-1", "start", "later");
+
+    await user.click(screen.getByRole("button", { name: "Speaker 2" }));
+    expect(onReassignSegmentSpeaker).toHaveBeenCalledWith("seg-1", "spk-2");
+
     expect(screen.getByText(/review speakers first, then tighten segment boundaries/i)).toBeInTheDocument();
+    expect(screen.getByText(/these timing and speaker changes will refresh downstream transcript/i)).toBeInTheDocument();
   });
 });

@@ -60,8 +60,10 @@ import { useI18n } from "../i18n/I18nProvider";
 import {
   addSpeakerDraft,
   buildStepOneDraft,
+  mergeSpeakerBackward,
   mergeSpeakerForward,
   moveSegmentBoundary,
+  reassignSegmentSpeaker,
   removeSpeakerAndReassignSegments,
   type StepOneDraft,
 } from "../lib/studioStepOne";
@@ -1127,6 +1129,10 @@ export function JobWorkspacePage() {
     updateStepOneDraft((current) => mergeSpeakerForward(current, speakerId));
   }
 
+  function handleMergeStepOneSpeakerPrevious(speakerId: string) {
+    updateStepOneDraft((current) => mergeSpeakerBackward(current, speakerId));
+  }
+
   function handleStepOneRangeChange(nextRange: { start: number; end: number }) {
     setPlaybackRange(nextRange);
     if (!selectedStepOneSegmentId) {
@@ -1155,6 +1161,23 @@ export function JobWorkspacePage() {
         });
       }
     }
+  }
+
+  function handleStepOneBoundaryNudge(
+    segmentId: string,
+    edge: "start" | "end",
+    direction: "earlier" | "later",
+  ) {
+    if (!stepOneDraft) return;
+    const segment = stepOneDraft.segments.find((item) => item.segment_id === segmentId);
+    if (!segment) return;
+    const baseValue = edge === "start" ? segment.start_seconds : segment.end_seconds;
+    const delta = direction === "earlier" ? -0.5 : 0.5;
+    handleStepOneBoundaryChange(segmentId, edge, Number((baseValue + delta).toFixed(1)));
+  }
+
+  function handleReassignStepOneSegmentSpeaker(segmentId: string, speakerId: string) {
+    updateStepOneDraft((current) => reassignSegmentSpeaker(current, segmentId, speakerId));
   }
 
   function handleSelectStepTwoSegment(segmentId: string) {
@@ -2762,7 +2785,10 @@ export function JobWorkspacePage() {
                   }}
                   onAddSpeaker={handleAddStepOneSpeaker}
                   onDeleteSpeaker={handleDeleteStepOneSpeaker}
-                  onMergeSpeaker={handleMergeStepOneSpeaker}
+                  onMergeSpeakerPrevious={handleMergeStepOneSpeakerPrevious}
+                  onMergeSpeakerNext={handleMergeStepOneSpeaker}
+                  onMoveSegmentBoundary={handleStepOneBoundaryNudge}
+                  onReassignSegmentSpeaker={handleReassignStepOneSegmentSpeaker}
                   onExpectedSpeakerCountChange={(value) =>
                     updateStepOneDraft((current) => ({ ...current, expectedSpeakerCount: value, isDirty: true }))
                   }
