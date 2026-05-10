@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { TranslationKey } from "../../i18n/translations";
-import type { StudioStepId } from "../../lib/studioWorkflow";
+import type { StudioStepId, StudioStepState } from "../../lib/studioWorkflow";
 import type { WorkspaceJobView } from "../../types";
 import { StudioActionBar } from "./StudioActionBar";
 import { StudioContextRail } from "./StudioContextRail";
@@ -14,6 +14,7 @@ type Props = {
   children: ReactNode;
   showTtsPlayer: boolean;
   t: (key: TranslationKey) => string;
+  stepStateOverrides?: Partial<Record<StudioStepId, StudioStepState>>;
   checkpointTrail?: {
     step: Exclude<StudioStepId, "review" | "unlock">;
     status: "reopened" | "rebuilding" | "reflected";
@@ -49,6 +50,7 @@ export function StudioWorkspaceShell({
   children,
   showTtsPlayer,
   t,
+  stepStateOverrides,
   checkpointTrail,
   contextRail,
   statusBanner,
@@ -69,7 +71,13 @@ export function StudioWorkspaceShell({
         generatedAudioUri={generatedAudioUri}
       />
       <div className="studio-body">
-        <StudioStepRail currentStep={currentStep} job={job} t={t} checkpointTrail={checkpointTrail} />
+        <StudioStepRail
+          currentStep={currentStep}
+          job={job}
+          t={t}
+          stepStateOverrides={stepStateOverrides}
+          checkpointTrail={checkpointTrail}
+        />
         <div className="studio-main">
           {statusBanner}
           {children}

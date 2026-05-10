@@ -65,6 +65,6 @@ export function buildReviewResultsDraft(segments: SegmentView[]): ReviewResultsD
   return {
     flaggedSegments,
     previewSegments,
-    selectedSegmentId: flaggedSegments[0]?.segmentId ?? previewSegments[0]?.segmentId ?? null,
+    selectedSegmentId: previewSegments[0]?.segmentId ?? flaggedSegments[0]?.segmentId ?? null,
   };
 }

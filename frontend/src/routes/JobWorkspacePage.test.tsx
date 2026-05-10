@@ -616,6 +616,8 @@ describe("JobWorkspacePage", () => {
     });
 
     expect(await screen.findByText(/controlled preview/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "seg-1" })).toBeInTheDocument();
+    expect(screen.getByLabelText(/generated audio/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /workbench/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
@@ -785,6 +787,44 @@ describe("JobWorkspacePage", () => {
 
     await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
     expect(await screen.findByText(/this segment matches the latest rebuilt pass/i)).toBeInTheDocument();
+  });
+
+  it("treats preview as the unlock step once review is complete for a studio job", async () => {
+    getWorkspaceJobMock.mockResolvedValue({
+      ...baseJob,
+      progress: {
+        ...baseJob.progress,
+        current_stage: "MIX",
+        pending_stage: "RENDER",
+        requires_review: false,
+      },
+      preview: {
+        status: "READY",
+        uri: "/preview.mp4",
+        is_watermarked: true,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValue({
+      ...baseJobDetail,
+      segments: baseJobDetail.segments.map((segment) => ({
+        ...segment,
+        review_status: "approved",
+        tts_audio_uri: `/tts/${segment.segment_id}.wav`,
+      })),
+      preview_status: "READY",
+      preview_uri: "/preview.mp4",
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=preview"],
+    });
+
+    expect(await screen.findByText(/payment and unlock is ready/i)).toBeInTheDocument();
+    expect(screen.getByText(/review is complete\. continue with checkout to unlock full playback and export/i)).toBeInTheDocument();
+    expect(screen.getByText(/unlock summary/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/payment status/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/locked until payment/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("button", { name: "seg-1" })).toBeInTheDocument();
   });
 
   it("keeps non-studio jobs on the legacy workspace frame", async () => {

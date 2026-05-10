@@ -51,20 +51,26 @@ describe("ReviewResultsPanel", () => {
         previewReady
         previewUri="/preview.mp4"
         previewWatermarked
+        paymentReady={false}
         onSelectSegment={onSelectSegment}
         onRefineSegment={onRefineSegment}
+        onRefineFlaggedSegments={() => onRefineSegment("seg-2")}
         onJumpToStep={() => {}}
         onOpenPayment={() => {}}
       />,
     );
 
     expect(screen.getByText(/review the stitched preview suggestions/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /refine flagged segments/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /inspect seg-2/i }));
     expect(onSelectSegment).toHaveBeenCalledWith("seg-2");
 
-    await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
+    await user.click(screen.getByRole("button", { name: /refine flagged segments/i }));
     expect(onRefineSegment).toHaveBeenCalledWith("seg-2");
+
+    await user.click(screen.getByRole("button", { name: /refine seg-2/i }));
+    expect(onRefineSegment).toHaveBeenLastCalledWith("seg-2");
   });
 
   it("explains which rebuilt pass the flagged list belongs to when a checkpoint was recently reflected", () => {
@@ -74,12 +80,14 @@ describe("ReviewResultsPanel", () => {
         previewReady
         previewUri="/preview.mp4"
         previewWatermarked
+        paymentReady={false}
         flaggedCheckpointTrail={{
           label: "Translation review",
           status: "reflected",
         }}
         onSelectSegment={() => {}}
         onRefineSegment={() => {}}
+        onRefineFlaggedSegments={() => {}}
         onJumpToStep={() => {}}
         onOpenPayment={() => {}}
       />,

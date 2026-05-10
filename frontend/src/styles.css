@@ -1280,6 +1280,12 @@ audio {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 
+.review-results-summary-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
 .review-range-list,
 .review-flagged-list {
   display: grid;
@@ -1307,6 +1313,10 @@ audio {
 .review-results-actions,
 .review-results-context {
   gap: 12px;
+}
+
+.review-results-context .button {
+  align-self: flex-start;
 }
 
 .review-lineage-note {
@@ -1747,6 +1757,11 @@ audio {
   .pricing-pack-grid,
   .faq-grid,
   .overview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .review-results-grid,
+  .review-results-summary-grid {
     grid-template-columns: 1fr;
   }
 

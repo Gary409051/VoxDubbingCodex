@@ -50,6 +50,7 @@ import {
 import { ReviewResultsContextRail } from "../components/studio/ReviewResultsContextRail";
 import { ReviewResultsPanel } from "../components/studio/ReviewResultsPanel";
 import { ReviewRefinementContextRail } from "../components/studio/ReviewRefinementContextRail";
+import { StepSixUnlockContextRail } from "../components/studio/StepSixUnlockContextRail";
 import { StepThreeContextRail } from "../components/studio/StepThreeContextRail";
 import { StepThreeTranslationPanel } from "../components/studio/StepThreeTranslationPanel";
 import { StepTwoContextRail } from "../components/studio/StepTwoContextRail";
@@ -603,6 +604,15 @@ export function JobWorkspacePage() {
             setDetail(nextDetail);
             setDiarizationPreview(nextPreview);
             setDiarizationReview(nextReview);
+          }
+        } else if (activeTab === "preview" && job?.mode === "studio") {
+          const [nextDetail, nextPreview] = await Promise.all([
+            getWorkspaceJobDetail(jobId, accessToken),
+            getWorkspaceDiarizationPreview(jobId, accessToken),
+          ]);
+          if (!cancelled) {
+            setDetail(nextDetail);
+            setDiarizationPreview(nextPreview);
           }
         } else if (activeTab === "overview" || activeTab === "preview") {
           const nextDetail = await getWorkspaceJobDetail(jobId, accessToken);
@@ -2034,6 +2044,7 @@ export function JobWorkspacePage() {
   const remainingReviewItems = reviewCounts ? reviewCounts.needs_work + reviewCounts.unreviewed : 0;
   const previewReady = job?.preview.status === "READY" && Boolean(job.preview.uri);
   const reviewComplete = remainingReviewItems === 0;
+  const paymentReady = previewReady && reviewComplete;
   const paymentSettled = job?.unlock.payment_status === "PAID";
   const fullResultUnlocked = job ? !job.unlock.full_result_locked : false;
   const finalVideoAsset = detail?.assets.find((asset) => asset.kind === "FINAL_VIDEO") ?? null;
@@ -2074,6 +2085,10 @@ export function JobWorkspacePage() {
         selectedSegmentId: selectedReviewSegmentId ?? reviewResultsDraft.selectedSegmentId,
       }
     : null;
+  const selectedReviewSegment =
+    detail && effectiveReviewResultsDraft?.selectedSegmentId
+      ? detail.segments.find((segment) => segment.segment_id === effectiveReviewResultsDraft.selectedSegmentId) ?? null
+      : null;
   const selectedQueueSegmentId = (() => {
     const requestedSegmentId = searchParams.get("segment_id");
     if (requestedSegmentId && filteredSegments.some((segment) => segment.segment_id === requestedSegmentId)) {
@@ -2163,6 +2178,12 @@ export function JobWorkspacePage() {
     });
   }
 
+  function handleRefineFlaggedSegments() {
+    const segmentId = effectiveReviewResultsDraft?.flaggedSegments[0]?.segmentId;
+    if (!segmentId) return;
+    openWorkbench(segmentId);
+  }
+
   function handleJumpBackToStudioStep(stepId: Exclude<StudioStepId, "review" | "unlock">) {
     setReviewStepOverride(stepId);
     setCheckpointTrail({ step: stepId, status: "reopened" });
@@ -2226,6 +2247,19 @@ export function JobWorkspacePage() {
     };
   }, []);
 
+  useEffect(() => {
+    if (currentStudioStep !== "review" || !selectedReviewSegment) return;
+    setPlaybackRange({
+      start: selectedReviewSegment.start_seconds,
+      end: selectedReviewSegment.end_seconds,
+    });
+  }, [
+    currentStudioStep,
+    selectedReviewSegment?.segment_id,
+    selectedReviewSegment?.start_seconds,
+    selectedReviewSegment?.end_seconds,
+  ]);
+
   if (error) {
     return <section className="panel"><p className="error-text">{error}</p></section>;
   }
@@ -2234,6 +2268,24 @@ export function JobWorkspacePage() {
   }
 
   const showStudioShell = job.mode === "studio";
+  const studioUnlockFocus =
+    showStudioShell
+    && activeTab === "preview"
+    && !reviewStepOverride
+    && !checkpointTransition
+    && previewReady
+    && (paymentReady || fullResultUnlocked);
+  const shellStudioStep = studioUnlockFocus ? "unlock" : (currentStudioStep ?? "diarization");
+  const studioStepStateOverrides = studioUnlockFocus
+    ? {
+        review: "complete" as const,
+        unlock: fullResultUnlocked
+          ? "complete" as const
+          : job.unlock.payment_status === "PROCESSING"
+            ? "processing" as const
+            : "ready" as const,
+      }
+    : undefined;
   const showTtsPlayer =
     currentStudioStep === "voices"
     || workflowStudioStep === "review"
@@ -2476,7 +2528,64 @@ export function JobWorkspacePage() {
         })),
       }
     : undefined;
-  const studioWaveform = stepOneWaveform ?? stepTwoWaveform ?? stepThreeWaveform ?? stepFourWaveform;
+  const reviewWaveform =
+    showStudioShell && currentStudioStep === "review" && effectiveReviewResultsDraft && diarizationPreview && detail
+      ? {
+          durationSeconds: diarizationPreview.duration_seconds,
+          points: diarizationPreview.waveform.points,
+          range: playbackRange,
+          onRangeChange: setPlaybackRange,
+          speakerLanes: Array.from(
+            detail.segments.reduce((accumulator, segment) => {
+              if (!segment.speaker_id) return accumulator;
+              const current = accumulator.get(segment.speaker_id);
+              const speakerLabel =
+                diarizationPreview.speakers.find((speaker) => speaker.speaker_id === segment.speaker_id)?.label
+                ?? segment.speaker_id;
+              if (!current) {
+                accumulator.set(segment.speaker_id, {
+                  id: segment.speaker_id,
+                  left: diarizationPreview.duration_seconds > 0 ? (segment.start_seconds / diarizationPreview.duration_seconds) * 100 : 0,
+                  width:
+                    diarizationPreview.duration_seconds > 0
+                      ? Math.max(3, ((segment.end_seconds - segment.start_seconds) / diarizationPreview.duration_seconds) * 100)
+                      : 3,
+                  color: speakerColorById.get(segment.speaker_id) ?? "#6c8dff",
+                  label: speakerLabel,
+                });
+                return accumulator;
+              }
+
+              const nextStart = Math.min((current.left / 100) * diarizationPreview.duration_seconds, segment.start_seconds);
+              const nextEnd = Math.max(
+                ((current.left + current.width) / 100) * diarizationPreview.duration_seconds,
+                segment.end_seconds,
+              );
+              accumulator.set(segment.speaker_id, {
+                ...current,
+                left: diarizationPreview.duration_seconds > 0 ? (nextStart / diarizationPreview.duration_seconds) * 100 : 0,
+                width:
+                  diarizationPreview.duration_seconds > 0
+                    ? Math.max(3, ((nextEnd - nextStart) / diarizationPreview.duration_seconds) * 100)
+                    : 3,
+              });
+              return accumulator;
+            }, new Map<string, { id: string; left: number; width: number; color: string; label: string }>()),
+          ).map(([, lane]) => lane),
+          segmentLanes: detail.segments.map((segment) => ({
+            id: segment.segment_id,
+            left: diarizationPreview.duration_seconds > 0 ? (segment.start_seconds / diarizationPreview.duration_seconds) * 100 : 0,
+            width:
+              diarizationPreview.duration_seconds > 0
+                ? Math.max(3, ((segment.end_seconds - segment.start_seconds) / diarizationPreview.duration_seconds) * 100)
+                : 3,
+            color: speakerColorById.get(segment.speaker_id ?? "") ?? "#6c8dff",
+            label: segment.segment_id,
+            selected: segment.segment_id === effectiveReviewResultsDraft.selectedSegmentId,
+          })),
+        }
+      : undefined;
+  const studioWaveform = stepOneWaveform ?? stepTwoWaveform ?? stepThreeWaveform ?? stepFourWaveform ?? reviewWaveform;
 
   const stepFourSpeakerOptions: StepFourSpeakerOption[] = (detail?.speakers ?? []).map((speaker) => {
     const currentVoiceProfile = speaker.voice_profile ?? null;
@@ -2733,6 +2842,7 @@ export function JobWorkspacePage() {
                   previewReady={previewReady}
                   previewUri={job.preview.uri}
                   previewWatermarked={job.preview.is_watermarked}
+                  paymentReady={paymentReady}
                   flaggedCheckpointTrail={
                     checkpointTrail
                       ? {
@@ -2743,6 +2853,7 @@ export function JobWorkspacePage() {
                   }
                   onSelectSegment={handleSelectReviewSegment}
                   onRefineSegment={openWorkbench}
+                  onRefineFlaggedSegments={handleRefineFlaggedSegments}
                   onJumpToStep={handleJumpBackToStudioStep}
                   onOpenPayment={handleOpenPaymentFromReview}
                 />
@@ -4328,16 +4439,23 @@ export function JobWorkspacePage() {
       <strong>{t("studioTransitionStep1Title")}</strong>
       <p className="muted">{t("studioTransitionStep1Body")}</p>
     </div>
+  ) : studioUnlockFocus && !fullResultUnlocked ? (
+    <div className="studio-processing-banner panel stack" role="status" aria-live="polite">
+      <p className="eyebrow">{t("studioStep6Kicker")}</p>
+      <strong>{t("studioUnlockBannerTitle")}</strong>
+      <p className="muted">{t("studioUnlockBannerBody")}</p>
+    </div>
   ) : null;
 
   return (
     <StudioWorkspaceShell
       job={job}
-      currentStep={currentStudioStep ?? "diarization"}
+      currentStep={shellStudioStep}
       showTtsPlayer={showTtsPlayer}
       t={t}
+      stepStateOverrides={studioStepStateOverrides}
       originalAudioUri={diarizationPreview?.source_audio_uri ?? null}
-      generatedAudioUri={selectedStepFourRow?.ttsAudioUri ?? workbench?.tts_audio.uri ?? null}
+      generatedAudioUri={selectedStepFourRow?.ttsAudioUri ?? selectedReviewSegment?.tts_audio_uri ?? workbench?.tts_audio.uri ?? null}
       originalWaveform={studioWaveform}
       statusBanner={studioStatusBanner}
       checkpointTrail={checkpointTrail}
@@ -4372,15 +4490,30 @@ export function JobWorkspacePage() {
                   ? {
                       label: studioCheckpointLabel(checkpointTrail.step, t),
                       status: checkpointTrail.status,
-                    }
-                  : null
-              }
+                  }
+                : null
+            }
+          />
+          ) : studioUnlockFocus ? (
+            <StepSixUnlockContextRail
+              amountDueLabel={formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}
+              paymentStatus={job.unlock.payment_status}
+              unlockStatus={job.unlock.unlock_status}
+              exportReady={exportReady}
+              fullResultUnlocked={fullResultUnlocked}
+              checkoutReference={checkoutReference}
             />
           ) : (
           <ReviewResultsContextRail
             draft={effectiveReviewResultsDraft}
             previewReady={previewReady}
             paymentReady={previewReady && reviewComplete}
+            previewWatermarked={job.preview.is_watermarked}
+            amountDueLabel={formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}
+            exportReady={exportReady}
+            fullResultUnlocked={fullResultUnlocked}
+            onOpenPayment={handleOpenPaymentFromReview}
+            selectedSegmentTtsReady={Boolean(selectedReviewSegment?.tts_audio_uri)}
             latestCheckpointTrail={
               checkpointTrail
                 ? {

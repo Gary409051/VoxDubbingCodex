@@ -7,6 +7,12 @@ type Props = {
   draft: ReviewResultsDraft;
   previewReady: boolean;
   paymentReady: boolean;
+  previewWatermarked: boolean;
+  amountDueLabel: string;
+  exportReady: boolean;
+  fullResultUnlocked: boolean;
+  onOpenPayment: () => void;
+  selectedSegmentTtsReady: boolean;
   latestCheckpointTrail?: {
     label: string;
     status: "reopened" | "rebuilding" | "reflected";
@@ -18,7 +24,18 @@ function formatTimestamp(seconds: number) {
   return `${rounded.toFixed(1)}s`;
 }
 
-export function ReviewResultsContextRail({ draft, previewReady, paymentReady, latestCheckpointTrail }: Props) {
+export function ReviewResultsContextRail({
+  draft,
+  previewReady,
+  paymentReady,
+  previewWatermarked,
+  amountDueLabel,
+  exportReady,
+  fullResultUnlocked,
+  onOpenPayment,
+  selectedSegmentTtsReady,
+  latestCheckpointTrail,
+}: Props) {
   const { t } = useI18n();
   const selectedSegment = useMemo(
     () => draft.previewSegments.find((segment) => segment.segmentId === draft.selectedSegmentId) ?? null,
@@ -36,6 +53,10 @@ export function ReviewResultsContextRail({ draft, previewReady, paymentReady, la
             <span className="muted">
               {formatTimestamp(selectedSegment.startSeconds)} - {formatTimestamp(selectedSegment.endSeconds)}
             </span>
+            <div className="summary-row">
+              <span>{t("reviewResultsSelectionAudioLabel")}</span>
+              <strong>{selectedSegmentTtsReady ? t("stateReady") : t("stateWaiting")}</strong>
+            </div>
           </>
         ) : (
           <span>{t("reviewResultsNoSelection")}</span>
@@ -44,8 +65,40 @@ export function ReviewResultsContextRail({ draft, previewReady, paymentReady, la
 
       <div className="panel stack compact">
         <p className="eyebrow">{t("reviewResultsReadinessTitle")}</p>
-        <span>{previewReady ? t("stateReady") : t("stateWaiting")}</span>
-        <span className="muted">{paymentReady ? t("unlockReady") : t("previewFirstHint")}</span>
+        <div className="summary-row">
+          <span>{t("reviewResultsUnlockAmountDue")}</span>
+          <strong>{amountDueLabel}</strong>
+        </div>
+        <div className="summary-row">
+          <span>{t("reviewResultsUnlockPreviewLabel")}</span>
+          <strong>{previewWatermarked ? t("reviewResultsUnlockPreviewWatermarked") : t("reviewResultsUnlockPreviewControlled")}</strong>
+        </div>
+        <div className="summary-row">
+          <span>{t("reviewResultsUnlockExportLabel")}</span>
+          <strong>
+            {fullResultUnlocked
+              ? exportReady
+                ? t("exportReadyShort")
+                : t("stateWaiting")
+              : t("reviewResultsUnlockExportLocked")}
+          </strong>
+        </div>
+        <span className="muted">
+          {fullResultUnlocked
+            ? exportReady
+              ? t("exportReadyHint")
+              : t("exportPreparingHint")
+            : paymentReady
+              ? t("reviewResultsOpenPaymentHint")
+              : previewReady
+                ? t("paymentLockedHint")
+                : t("previewFirstHint")}
+        </span>
+        {!fullResultUnlocked ? (
+          <button type="button" className="button primary" onClick={onOpenPayment} disabled={!paymentReady}>
+            {t("reviewResultsOpenPayment")}
+          </button>
+        ) : null}
       </div>
 
       {latestCheckpointTrail ? (

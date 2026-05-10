@@ -70,6 +70,6 @@ describe("buildReviewResultsDraft", () => {
     expect(draft.flaggedSegments[0].reasons).toContain("needs_work");
     expect(draft.flaggedSegments[1].reasons).toContain("missing_tts_audio");
     expect(draft.previewSegments.map((segment) => segment.segmentId)).toEqual(["seg-1", "seg-2", "seg-3", "seg-4"]);
-    expect(draft.selectedSegmentId).toBe("seg-2");
+    expect(draft.selectedSegmentId).toBe("seg-1");
   });
 });

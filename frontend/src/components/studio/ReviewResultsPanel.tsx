@@ -7,12 +7,14 @@ type Props = {
   previewReady: boolean;
   previewUri: string | null;
   previewWatermarked: boolean;
+  paymentReady: boolean;
   flaggedCheckpointTrail?: {
     label: string;
     status: "reopened" | "rebuilding" | "reflected";
   } | null;
   onSelectSegment: (segmentId: string) => void;
   onRefineSegment: (segmentId: string) => void;
+  onRefineFlaggedSegments: () => void;
   onJumpToStep: (stepId: Exclude<StudioStepId, "review" | "unlock">) => void;
   onOpenPayment: () => void;
 };
@@ -27,9 +29,11 @@ export function ReviewResultsPanel({
   previewReady,
   previewUri,
   previewWatermarked,
+  paymentReady,
   flaggedCheckpointTrail,
   onSelectSegment,
   onRefineSegment,
+  onRefineFlaggedSegments,
   onJumpToStep,
   onOpenPayment,
 }: Props) {
@@ -54,6 +58,21 @@ export function ReviewResultsPanel({
         ) : (
           <p className="muted">{t("previewPreparing")}</p>
         )}
+
+        <div className="review-results-summary-grid">
+          <div className="status-card">
+            <span className="muted">{t("reviewResultsSummaryPreviewRanges")}</span>
+            <strong>{draft.previewSegments.length}</strong>
+          </div>
+          <div className="status-card">
+            <span className="muted">{t("reviewResultsSummaryFlagged")}</span>
+            <strong>{draft.flaggedSegments.length}</strong>
+          </div>
+          <div className="status-card">
+            <span className="muted">{t("reviewResultsSummaryUnlock")}</span>
+            <strong>{paymentReady ? t("unlockReady") : t("previewFirstHint")}</strong>
+          </div>
+        </div>
       </div>
 
       <div className="review-results-grid">
@@ -83,12 +102,17 @@ export function ReviewResultsPanel({
         </div>
 
         <div className="panel stack">
-          <div className="section-heading">
-            <div>
-              <h3>{t("reviewResultsFlaggedTitle")}</h3>
-              <p className="muted">{t("reviewResultsFlaggedBody")}</p>
-            </div>
+        <div className="section-heading">
+          <div>
+            <h3>{t("reviewResultsFlaggedTitle")}</h3>
+            <p className="muted">{t("reviewResultsFlaggedBody")}</p>
           </div>
+          {draft.flaggedSegments.length ? (
+            <button type="button" className="button secondary" onClick={onRefineFlaggedSegments}>
+              {t("reviewResultsRefineAll")}
+            </button>
+          ) : null}
+        </div>
           {flaggedCheckpointTrail ? (
             <p className="review-lineage-note muted">
               <strong>{flaggedCheckpointTrail.label}.</strong>{" "}
