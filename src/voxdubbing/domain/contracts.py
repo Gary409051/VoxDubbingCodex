@@ -126,13 +126,20 @@ class WorkspaceQuoteView(BaseModel):
     amount_due: float = 0.0
 
 
+class WorkspaceCheckoutConfirmRequest(BaseModel):
+    use_credits: bool = True
+
+
 class WorkspaceCheckoutView(BaseModel):
     job_id: str
     payment_status: PaymentStatus = PaymentStatus.PENDING
     unlock_status: UnlockStatus = UnlockStatus.LOCKED
     amount_due: float = 0.0
+    total_charge: float = 0.0
+    credits_applied: float = 0.0
     currency: str = "USD"
     checkout_state: str = "idle"
+    settlement_mode: str | None = None
     provider: str = "stripe_checkout"
     checkout_reference: str | None = None
     checkout_url: str | None = None
@@ -142,6 +149,7 @@ class WorkspaceCheckoutView(BaseModel):
 class WorkspaceJobView(BaseModel):
     job_id: str
     status: ProcessingStatus
+    job_alias: str | None = None
     source_language: str
     target_language: str
     profile: str
@@ -155,11 +163,16 @@ class WorkspaceJobView(BaseModel):
     updated_at: datetime
     speaker_count: int = 0
     segment_count: int = 0
+    original_video_duration_seconds: float | None = None
     estimated_dubbed_duration_seconds: float = 0.0
     progress: WorkspaceProgressView = Field(default_factory=WorkspaceProgressView)
     preview: WorkspacePreviewView = Field(default_factory=WorkspacePreviewView)
     unlock: WorkspaceUnlockView = Field(default_factory=WorkspaceUnlockView)
     quote: WorkspaceQuoteView = Field(default_factory=WorkspaceQuoteView)
+
+
+class WorkspaceJobSummaryUpdate(BaseModel):
+    job_alias: str = ""
 
 
 class WorkspaceJobSettings(BaseModel):

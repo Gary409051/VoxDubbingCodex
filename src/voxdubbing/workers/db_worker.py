@@ -126,6 +126,36 @@ class DemoPipelineWorker:
             self.media_composer,
         )
 
+    def _normalize_requested_source_language(self, value: str | None) -> str | None:
+        normalized = str(value or "").strip().lower()
+        if not normalized or normalized == "auto":
+            return None
+        return normalized
+
+    def _extract_detected_source_language(self, payload: dict | None) -> str | None:
+        if not payload:
+            return None
+        return self._normalize_requested_source_language(
+            str(payload.get("language_code") or payload.get("language") or "").strip() or None
+        )
+
+    def _load_detected_source_language(self, session: Session, job_id: str) -> str | None:
+        speech_asset = session.scalar(
+            select(MediaAsset).where(MediaAsset.job_id == job_id, MediaAsset.kind == AssetKind.SPEECH_METADATA.value)
+        )
+        if speech_asset is None:
+            return None
+        return self._normalize_requested_source_language(
+            speech_asset.metadata_json.get("detected_language") if speech_asset.metadata_json else None
+        )
+
+    def _effective_source_language_for_review(self, session: Session, job: Job) -> str:
+        return (
+            self._normalize_requested_source_language(job.source_language)
+            or self._load_detected_source_language(session, job.job_id)
+            or str(job.source_language)
+        )
+
     def run_once(self) -> bool:
         with self.session_factory() as session:
             task = self._select_next_pending_task(session)
@@ -183,6 +213,7 @@ class DemoPipelineWorker:
                             failed_task.job_id,
                         )
                     failed_session.commit()
+                self._refresh_job_terminal_state(task.job_id)
                 LOGGER.exception(
                     "Task failed %s stage=%s job=%s: %s",
                     task.task_id,
@@ -253,6 +284,7 @@ class DemoPipelineWorker:
                             failed_task.job_id,
                         )
                     failed_session.commit()
+                self._refresh_job_terminal_state(task.job_id)
                 LOGGER.exception(
                     "Task failed %s stage=%s job=%s: %s",
                     task.task_id,
@@ -454,8 +486,11 @@ class DemoPipelineWorker:
 
         analysis = self.speech_analyzer.analyze(
             self.storage.uri_to_path(source_audio.uri),
-            language_code=job.source_language,
+            language_code=self._normalize_requested_source_language(job.source_language),
         )
+        detected_source_language = self._extract_detected_source_language(analysis.raw_response)
+        if self._normalize_requested_source_language(job.source_language) is None and detected_source_language:
+            job.source_language = detected_source_language
         self._persist_speech_metadata_asset(
             session,
             job_id=task.job_id,
@@ -917,7 +952,13 @@ class DemoPipelineWorker:
             )
         else:
             assert self.transcriber is not None
-            asr_result = self.transcriber.transcribe(segment_audio.path, language=job.source_language)
+            asr_result = self.transcriber.transcribe(
+                segment_audio.path,
+                language=self._normalize_requested_source_language(job.source_language),
+            )
+        detected_source_language = self._normalize_requested_source_language(asr_result.language)
+        if self._normalize_requested_source_language(job.source_language) is None and detected_source_language:
+            job.source_language = detected_source_language
         session.merge(
             SegmentASR(
                 segment_id=segment.segment_id,
@@ -969,9 +1010,10 @@ class DemoPipelineWorker:
         assert segment is not None
         assert job is not None
         assert segment.asr_result is not None
+        source_language = self._effective_source_language_for_review(session, job)
         correction = self.transcript_corrector.correct(
             source_text=segment.asr_result.source_text,
-            source_language=job.source_language,
+            source_language=source_language,
             segment_duration_seconds=max(segment.end_seconds - segment.start_seconds, 0.05),
             speaker_label=segment.metadata_json.get("speaker_label"),
         )
@@ -1010,6 +1052,7 @@ class DemoPipelineWorker:
         assert segment is not None
         assert job is not None
         assert segment.asr_result is not None
+        source_language = self._effective_source_language_for_review(session, job)
         source_text = (
             segment.transcript_correction_result.corrected_text
             if segment.transcript_correction_result
@@ -1024,7 +1067,7 @@ class DemoPipelineWorker:
             )
         translation_result = self.translator.translate(
             source_text=source_text,
-            source_language=job.source_language,
+            source_language=source_language,
             target_language=job.target_language,
             segment_duration_seconds=max(segment.end_seconds - segment.start_seconds, 0.05),
             source_words=segment.asr_result.words_json if segment.asr_result else [],
@@ -1067,6 +1110,7 @@ class DemoPipelineWorker:
         job = session.get(Job, task.job_id)
         assert run is not None
         assert job is not None
+        source_language = self._effective_source_language_for_review(session, job)
         canonical_job = load_job_with_pipeline_context(session, task.job_id)
         if canonical_job is None:
             raise RuntimeError("Unable to build canonical context for full-conversation transcript correction.")
@@ -1074,7 +1118,7 @@ class DemoPipelineWorker:
         segment_entries = self._build_conversation_segment_entries(enriched, prefer_corrected_text=False)
         context_package = build_translation_conversation_context_package(enriched)
         correction_result = self._correct_full_conversation(
-            source_language=job.source_language,
+            source_language=source_language,
             segment_entries=segment_entries,
             context_package=context_package,
         )
@@ -1095,7 +1139,7 @@ class DemoPipelineWorker:
             content=json.dumps(
                 {
                     "mode": "full-conversation-correction",
-                    "source_language": job.source_language,
+                    "source_language": source_language,
                     "conversation_text": self._render_plain_conversation_text(correction_result["segments"], text_key="corrected_text"),
                     "tagged_conversation_text": self._render_tagged_conversation_text(correction_result["segments"], text_key="corrected_text"),
                     "segments": correction_result["segments"],
@@ -1119,6 +1163,7 @@ class DemoPipelineWorker:
         job = session.get(Job, task.job_id)
         assert run is not None
         assert job is not None
+        source_language = self._effective_source_language_for_review(session, job)
         canonical_job = load_job_with_pipeline_context(session, task.job_id)
         if canonical_job is None:
             raise RuntimeError("Unable to build canonical context for full-conversation translation.")
@@ -1126,7 +1171,7 @@ class DemoPipelineWorker:
         segment_entries = self._build_conversation_segment_entries(enriched, prefer_corrected_text=True)
         context_package = build_translation_conversation_context_package(enriched)
         translation_result = self._translate_full_conversation(
-            source_language=job.source_language,
+            source_language=source_language,
             target_language=job.target_language,
             segment_entries=segment_entries,
             context_package=context_package,
@@ -1148,7 +1193,7 @@ class DemoPipelineWorker:
             content=json.dumps(
                 {
                     "mode": "full-conversation-translation",
-                    "source_language": job.source_language,
+                    "source_language": source_language,
                     "target_language": job.target_language,
                     "conversation_text": self._render_plain_conversation_text(translation_result["segments"], text_key="translated_text"),
                     "tagged_conversation_text": self._render_tagged_conversation_text(translation_result["segments"], text_key="translated_text"),
@@ -1187,10 +1232,11 @@ class DemoPipelineWorker:
                     )
                 except Exception as exc:
                     fish_model_catalog = None
-                    run.metadata_json = {
-                        **dict(run.metadata_json or {}),
+                    task.payload_json = {
+                        **dict(task.payload_json or {}),
                         "fish_audio_catalog_warning": str(exc),
                     }
+                    LOGGER.warning("Fish Audio model catalog unavailable for job %s: %s", task.job_id, exc)
             planned_assignments = assign_speaker_voice_profiles(
                 enriched,
                 settings=self.settings,
@@ -1837,6 +1883,11 @@ class DemoPipelineWorker:
             input_video_uri=input_asset.uri,
             mixed_audio_uri=mixed_audio.uri,
         )
+        preview_artifact = self.media_composer.render_preview_video_with_audio(
+            job_id=task.job_id,
+            input_video_uri=input_asset.uri,
+            mixed_audio_uri=mixed_audio.uri,
+        )
         session.add(
             MediaAsset(
                 asset_id=str(uuid4()),
@@ -1844,6 +1895,19 @@ class DemoPipelineWorker:
                 kind=AssetKind.FINAL_VIDEO.value,
                 uri=artifact.uri,
                 metadata_json={"mode": "ffmpeg-render"},
+            )
+        )
+        session.add(
+            MediaAsset(
+                asset_id=str(uuid4()),
+                job_id=task.job_id,
+                kind=AssetKind.PREVIEW_VIDEO.value,
+                uri=preview_artifact.uri,
+                metadata_json={
+                    "mode": "ffmpeg-preview-render",
+                    "watermarked": True,
+                    "watermark_kind": "vox_dubbing_png",
+                },
             )
         )
         canonical_job = load_job_with_pipeline_context(session, task.job_id)
@@ -1945,6 +2009,7 @@ class DemoPipelineWorker:
             uri=uri,
             metadata_json={
                 "provider": provider,
+                "detected_language": self._extract_detected_source_language(payload),
                 "transcript_id": analysis.transcript_id,
                 "model_name": analysis.model_name,
                 "utterance_count": len(analysis.utterances),
@@ -2549,6 +2614,11 @@ class DemoPipelineWorker:
             if job is None:
                 session.commit()
                 return
+            any_failed_tasks = any(
+                task.status == ProcessingStatus.FAILED.value
+                for run in runs
+                for task in run.tasks
+            )
             final_video_exists = session.scalar(
                 select(func.count(MediaAsset.asset_id)).where(
                     MediaAsset.job_id == job_id,
@@ -2560,6 +2630,8 @@ class DemoPipelineWorker:
                 for segment in session.scalars(select(Segment).where(Segment.job_id == job_id)).all():
                     if segment.status != ProcessingStatus.DONE.value:
                         segment.status = ProcessingStatus.DONE.value
+            elif any_failed_tasks:
+                job.status = ProcessingStatus.FAILED.value
             session.commit()
 
     def _write_diarization_state_asset(

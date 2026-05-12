@@ -323,12 +323,16 @@ def project_speech_result_to_segment_asr(
     overlapping_words: list[dict[str, Any]] = []
     for utterance in overlapping_utterances:
         for word in utterance.words:
-            start = word.get("start_seconds", word.get("start"))
-            end = word.get("end_seconds", word.get("end"))
-            if start is None or end is None:
-                continue
-            start_seconds = float(start) / 1000.0 if float(start) > 100 else float(start)
-            end_seconds = float(end) / 1000.0 if float(end) > 100 else float(end)
+            if word.get("start_seconds") is not None and word.get("end_seconds") is not None:
+                start_seconds = float(word["start_seconds"])
+                end_seconds = float(word["end_seconds"])
+            else:
+                start = word.get("start")
+                end = word.get("end")
+                if start is None or end is None:
+                    continue
+                start_seconds = float(start) / 1000.0 if float(start) > 100 else float(start)
+                end_seconds = float(end) / 1000.0 if float(end) > 100 else float(end)
             if end_seconds <= segment_start_seconds or start_seconds >= segment_end_seconds:
                 continue
             normalized = dict(word)

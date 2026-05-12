@@ -7,6 +7,7 @@ function buildJob(overrides: Partial<WorkspaceJobView> = {}): WorkspaceJobView {
   return {
     job_id: "job-1",
     status: "PROCESSING",
+    job_alias: null,
     source_language: "en",
     target_language: "fr",
     profile: "default",
@@ -20,6 +21,7 @@ function buildJob(overrides: Partial<WorkspaceJobView> = {}): WorkspaceJobView {
     updated_at: "2026-05-07T00:00:00Z",
     speaker_count: 2,
     segment_count: 8,
+    original_video_duration_seconds: null,
     estimated_dubbed_duration_seconds: 42,
     progress: {
       current_stage: "DIARIZE",

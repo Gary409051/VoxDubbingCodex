@@ -15,6 +15,8 @@ from typing import Any
 from voxdubbing.infrastructure.settings import Settings
 from voxdubbing.infrastructure.storage import LocalObjectStorage
 
+_PREVIEW_WATERMARK_IMAGE = Path(__file__).with_name("assets") / "vox_dubbing_watermark.png"
+
 
 @dataclass(frozen=True)
 class RenderArtifact:
@@ -47,6 +49,7 @@ class PhraseTimingChunk:
 class FFmpegMediaComposer:
     def __init__(self, settings: Settings, storage: LocalObjectStorage):
         self._ffmpeg_path = settings.ffmpeg_path
+        self._ffprobe_path = settings.ffprobe_path
         self._storage = storage
 
     def mix_segment_audio(
@@ -317,6 +320,59 @@ class FFmpegMediaComposer:
             "copy",
             "-c:a",
             "aac",
+            "-shortest",
+            str(output_path),
+        ]
+        subprocess.run(command, check=True, capture_output=True, text=True)
+        return RenderArtifact(path=output_path, uri=self._storage.path_to_uri(output_path))
+
+    def render_preview_video_with_audio(
+        self,
+        *,
+        job_id: str,
+        input_video_uri: str,
+        mixed_audio_uri: str,
+        max_duration_seconds: float = 60.0,
+    ) -> RenderArtifact:
+        input_video_path = self._storage.uri_to_path(input_video_uri)
+        mixed_audio_path = self._storage.uri_to_path(mixed_audio_uri)
+        output_path = self._storage.build_job_path(job_id, "artifacts/preview_video.mp4")
+
+        source_duration = probe_duration_seconds(input_video_path, ffprobe_path=self._ffprobe_path)
+        preview_duration = max(8.0, min(max_duration_seconds, source_duration * 0.15 if source_duration > 0 else 30.0))
+        watermark_path = _PREVIEW_WATERMARK_IMAGE
+
+        command = [
+            self._ffmpeg_path,
+            "-y",
+            "-ss",
+            "0",
+            "-t",
+            f"{preview_duration:.3f}",
+            "-i",
+            str(input_video_path),
+            "-t",
+            f"{preview_duration:.3f}",
+            "-i",
+            str(mixed_audio_path),
+            "-i",
+            str(watermark_path),
+            "-filter_complex",
+            "[2:v][0:v]scale2ref=w=main_w*0.52:h=ow/mdar[wm][base];[base][wm]overlay=(W-w)/2:H-h-18:format=auto[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "1:a:0",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "23",
+            "-c:a",
+            "aac",
+            "-movflags",
+            "+faststart",
             "-shortest",
             str(output_path),
         ]

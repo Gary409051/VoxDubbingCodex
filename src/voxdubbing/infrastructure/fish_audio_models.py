@@ -7,6 +7,11 @@ from urllib import error, parse, request
 
 from voxdubbing.infrastructure.settings import Settings
 
+FISH_AUDIO_DEFAULT_HEADERS = {
+    "User-Agent": "VoxDubbing/0.1",
+    "Accept": "*/*",
+}
+
 
 @dataclass(frozen=True)
 class FishAudioModelSummary:
@@ -86,6 +91,7 @@ class FishAudioModelCatalogClient:
             url,
             headers={
                 "Authorization": f"Bearer {self._api_key}",
+                **FISH_AUDIO_DEFAULT_HEADERS,
             },
             method="GET",
         )

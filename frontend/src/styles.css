@@ -336,6 +336,19 @@ audio {
   background: var(--surface-subtle);
 }
 
+.button.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.button.ghost:hover {
+  color: var(--text);
+  background: transparent;
+}
+
 .topbar-link {
   min-height: 38px;
 }
@@ -355,9 +368,151 @@ audio {
   color: var(--text-muted);
 }
 
+.summary-row-start {
+  align-items: flex-start;
+}
+
 .summary-row strong {
   color: var(--text);
   text-align: right;
+}
+
+.summary-section {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.summary-section-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.summary-value-stack {
+  display: grid;
+  gap: 2px;
+}
+
+.summary-value-stack-end {
+  justify-items: end;
+  text-align: right;
+}
+
+.summary-inline-actions {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.summary-inline-button {
+  min-height: auto;
+}
+
+.summary-alias-editor {
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+  width: min(100%, 260px);
+}
+
+.automation-progress-panel {
+  display: grid;
+  gap: 10px;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.automation-progress-track {
+  position: relative;
+  overflow: hidden;
+  border-radius: 999px;
+}
+
+.automation-progress-track.processing::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent 0%, rgba(255, 255, 255, 0.18) 45%, transparent 100%);
+  transform: translateX(-100%);
+  animation: automation-progress-shimmer 1.6s linear infinite;
+  pointer-events: none;
+}
+
+.automation-progress-bar {
+  width: 100%;
+  height: 10px;
+  accent-color: var(--accent-strong);
+}
+
+.automation-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.automation-live-pill,
+.context-return-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: rgba(89, 153, 255, 0.08);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.context-return-link {
+  width: fit-content;
+  margin-bottom: 8px;
+}
+
+@keyframes automation-progress-shimmer {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(100%);
+  }
+}
+
+.payment-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.payment-action-copy {
+  display: grid;
+  gap: 4px;
+}
+
+.payment-action-copy strong {
+  color: var(--text);
+  font-size: 1.05rem;
+}
+
+.payment-breakdown-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.02);
 }
 
 .summary-strip {
@@ -677,6 +832,18 @@ audio {
   border: 1px dashed var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
+  transition:
+    border-color 160ms ease,
+    background 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms ease;
+}
+
+.upload-dropzone.drag-active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px rgba(108, 141, 255, 0.24);
+  transform: translateY(-1px);
 }
 
 .upload-dropzone-copy {
@@ -1858,7 +2025,9 @@ audio {
   .workspace-meta-grid {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
 
+@media (max-width: 1280px) {
   .studio-body {
     display: flex;
     flex-direction: column;
@@ -1866,14 +2035,44 @@ audio {
 
   .studio-main {
     order: 1;
+    width: 100%;
+    min-width: 0;
   }
 
   .studio-step-rail {
     order: 2;
+    width: 100%;
   }
 
   .studio-context-rail {
     order: 3;
+    width: 100%;
+  }
+
+  .step-one-layout,
+  .step-two-layout,
+  .step-three-layout,
+  .step-four-expression-layout,
+  .review-results-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .step-two-editor,
+  .step-three-editor,
+  .step-four-speaker-detail-grid,
+  .step-four-expression-editor {
+    order: 1;
+  }
+
+  .step-two-reading,
+  .step-three-reading,
+  .step-four-speaker-roster,
+  .step-four-expression-reading {
+    order: 2;
+  }
+
+  .step-four-speaker-detail-grid {
+    grid-template-columns: 1fr;
   }
 }
 

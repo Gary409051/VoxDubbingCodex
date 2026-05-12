@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import { useI18n } from "../i18n/I18nProvider";
 import { clearStoredAccountKey, getStoredAccountKey, onStoredAccountKeyChange } from "../lib/accountSession";
+import { deriveReturnTo, withReturnTo } from "../lib/returnTo";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const { locale, setLocale, t } = useI18n();
+  const location = useLocation();
   const [accountKey, setAccountKey] = useState(() => getStoredAccountKey());
   const topbarRef = useRef<HTMLElement | null>(null);
   const [topbarHeight, setTopbarHeight] = useState(0);
+  const returnTo = deriveReturnTo(location.pathname, location.search);
 
   useEffect(() => onStoredAccountKeyChange(() => setAccountKey(getStoredAccountKey())), []);
 
@@ -55,8 +58,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </span>
           </Link>
           <nav className="primary-nav" aria-label="Primary">
-            <Link to="/jobs/new">{t("navNewJob")}</Link>
-            <Link to="/pricing">{t("navPricing")}</Link>
+            <Link to="/">{t("navHome")}</Link>
+            <Link to={withReturnTo("/pricing", returnTo)}>{t("navPricing")}</Link>
           </nav>
         </div>
         <div className="topbar-actions">
@@ -78,7 +81,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </button>
             </>
           ) : (
-            <Link className="button secondary topbar-link" to="/signin">
+            <Link className="button secondary topbar-link" to={withReturnTo("/signin", returnTo)}>
               {t("navSignIn")}
             </Link>
           )}

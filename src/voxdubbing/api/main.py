@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import tempfile
+from threading import Lock
 from pathlib import Path
 from mimetypes import guess_type
 from uuid import uuid4
 
-from fastapi import Body, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Body, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse
 from sqlalchemy import func, select
@@ -23,6 +24,7 @@ from voxdubbing.application.jobs import (
     approve_workspace_diarization_review,
     complete_workspace_job_checkout,
     complete_credit_pack_checkout,
+    confirm_workspace_job_checkout,
     create_job,
     create_saved_voice_from_upload,
     delete_account_saved_voice,
@@ -52,6 +54,7 @@ from voxdubbing.application.jobs import (
     update_account_profile,
     update_workspace_segment_review_status,
     update_workspace_segment_workbench_draft,
+    update_workspace_job_summary,
     update_workspace_job_settings,
     save_workspace_translation_review,
     save_workspace_voice_review,
@@ -93,8 +96,10 @@ from voxdubbing.domain.contracts import (
     VoiceReviewApproveResponse,
     VoiceReviewSaveRequest,
     VoiceReviewView,
+    WorkspaceCheckoutConfirmRequest,
     WorkspaceCheckoutView,
     WorkspaceJobSettings,
+    WorkspaceJobSummaryUpdate,
     WorkspaceJobView,
 )
 from voxdubbing.domain.enums import AssetKind, JobMode, PipelineStage
@@ -115,6 +120,8 @@ from voxdubbing.workers.db_worker import DemoPipelineWorker
 settings = load_settings()
 SessionLocal = init_database(settings)
 storage = LocalObjectStorage(settings.storage_root)
+_RUNNING_WORKSPACE_JOBS: set[str] = set()
+_RUNNING_WORKSPACE_JOBS_LOCK = Lock()
 app = FastAPI(title="VoxDubbingCodex")
 app.add_middleware(
     CORSMiddleware,
@@ -136,8 +143,50 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def _run_job_in_background(job_id: str, mode: str = "continue", max_tasks: int = 500) -> None:
+    try:
+        worker = DemoPipelineWorker(settings=settings)
+        if mode == "review_gate":
+            worker.run_job_stages_until_idle(
+                job_id,
+                allowed_stages={
+                    PipelineStage.AUDIO_EXTRACT,
+                    PipelineStage.SPEECH_ANALYZE,
+                    PipelineStage.DIARIZE,
+                },
+                max_tasks=max_tasks,
+            )
+        elif mode == "refine_only":
+            worker.run_job_stages_until_idle(
+                job_id,
+                allowed_stages={PipelineStage.SPEAKER_REFINE},
+                max_tasks=max_tasks,
+            )
+        else:
+            worker.run_job_until_idle(job_id, max_tasks=max_tasks)
+    finally:
+        with _RUNNING_WORKSPACE_JOBS_LOCK:
+            _RUNNING_WORKSPACE_JOBS.discard(job_id)
+
+
+def _schedule_job_processing(
+    job_id: str,
+    *,
+    background_tasks: BackgroundTasks,
+    mode: str = "continue",
+    max_tasks: int = 500,
+) -> bool:
+    with _RUNNING_WORKSPACE_JOBS_LOCK:
+        if job_id in _RUNNING_WORKSPACE_JOBS:
+            return False
+        _RUNNING_WORKSPACE_JOBS.add(job_id)
+    background_tasks.add_task(_run_job_in_background, job_id, mode, max_tasks)
+    return True
+
+
 @app.post("/jobs", response_model=JobDetail)
 async def create_job_endpoint(
+    background_tasks: BackgroundTasks,
     source_language: str = Form(...),
     target_language: str = Form(...),
     profile: str = Form("demo"),
@@ -181,6 +230,8 @@ async def create_job_endpoint(
             )
             detail = get_job_detail(session, job.job_id)
             assert detail is not None
+            if request.auto_start:
+                _schedule_job_processing(job.job_id, background_tasks=background_tasks, mode="continue")
             return detail
     finally:
         if upload_path and upload_path.exists():
@@ -198,6 +249,7 @@ def get_job_endpoint(job_id: str) -> JobDetail:
 
 @app.post("/workspace/jobs", response_model=WorkspaceJobView)
 async def create_workspace_job_endpoint(
+    background_tasks: BackgroundTasks,
     source_language: str = Form(...),
     target_language: str = Form(...),
     profile: str = Form("demo"),
@@ -246,6 +298,8 @@ async def create_workspace_job_endpoint(
                 settings=settings,
             )
             assert workspace is not None
+            if request.auto_start:
+                _schedule_job_processing(job.job_id, background_tasks=background_tasks, mode="continue")
             return _publicize_workspace_job_view(workspace)
     finally:
         if upload_path and upload_path.exists():
@@ -256,6 +310,20 @@ async def create_workspace_job_endpoint(
 def get_workspace_job_endpoint(job_id: str, access_token: str | None = None) -> WorkspaceJobView:
     with SessionLocal() as session:
         detail = get_workspace_job_view(session, job_id, access_token=access_token, settings=settings)
+        if detail is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return _publicize_workspace_job_view(detail)
+
+
+@app.patch("/workspace/jobs/{job_id}/summary", response_model=WorkspaceJobView)
+def update_workspace_job_summary_endpoint(
+    job_id: str,
+    summary_update: WorkspaceJobSummaryUpdate = Body(...),
+    access_token: str | None = None,
+) -> WorkspaceJobView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        detail = update_workspace_job_summary(session, job_id, summary_update, settings=settings)
         if detail is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return _publicize_workspace_job_view(detail)
@@ -297,6 +365,7 @@ def save_workspace_transcript_review_endpoint(
 
 @app.post("/workspace/jobs/{job_id}/transcription/review/approve", response_model=TranscriptReviewApproveResponse)
 def approve_workspace_transcript_review_endpoint(
+    background_tasks: BackgroundTasks,
     job_id: str,
     access_token: str | None = None,
 ) -> TranscriptReviewApproveResponse:
@@ -305,6 +374,7 @@ def approve_workspace_transcript_review_endpoint(
         response = approve_workspace_transcript_review(session, job_id)
         if response is None:
             raise HTTPException(status_code=404, detail="Transcript review not found")
+        _schedule_job_processing(job_id, background_tasks=background_tasks, mode="continue")
         return response
 
 
@@ -334,6 +404,7 @@ def save_workspace_translation_review_endpoint(
 
 @app.post("/workspace/jobs/{job_id}/translation/review/approve", response_model=TranslationReviewApproveResponse)
 def approve_workspace_translation_review_endpoint(
+    background_tasks: BackgroundTasks,
     job_id: str,
     access_token: str | None = None,
 ) -> TranslationReviewApproveResponse:
@@ -342,6 +413,7 @@ def approve_workspace_translation_review_endpoint(
         response = approve_workspace_translation_review(session, job_id)
         if response is None:
             raise HTTPException(status_code=404, detail="Translation review not found")
+        _schedule_job_processing(job_id, background_tasks=background_tasks, mode="continue")
         return response
 
 
@@ -371,6 +443,7 @@ def save_workspace_voice_review_endpoint(
 
 @app.post("/workspace/jobs/{job_id}/voice/review/approve", response_model=VoiceReviewApproveResponse)
 def approve_workspace_voice_review_endpoint(
+    background_tasks: BackgroundTasks,
     job_id: str,
     access_token: str | None = None,
 ) -> VoiceReviewApproveResponse:
@@ -379,6 +452,7 @@ def approve_workspace_voice_review_endpoint(
         response = approve_workspace_voice_review(session, job_id, settings=settings)
         if response is None:
             raise HTTPException(status_code=404, detail="Voice review not found")
+        _schedule_job_processing(job_id, background_tasks=background_tasks, mode="continue")
         return response
 
 
@@ -444,6 +518,7 @@ def get_workspace_diarization_review_endpoint(job_id: str, access_token: str | N
 
 @app.put("/workspace/jobs/{job_id}/diarization/review", response_model=DiarizationReviewUpdate)
 def update_workspace_diarization_review_endpoint(
+    background_tasks: BackgroundTasks,
     job_id: str,
     review: DiarizationReviewUpdate = Body(...),
     access_token: str | None = None,
@@ -477,6 +552,7 @@ def update_workspace_diarization_review_endpoint(
             response = approve_workspace_diarization_review(session, job_id)
             if response is None:
                 raise HTTPException(status_code=404, detail="Job not found")
+            _schedule_job_processing(job_id, background_tasks=background_tasks, mode="continue")
         else:
             session.commit()
         return review
@@ -614,6 +690,29 @@ def start_workspace_checkout_endpoint(job_id: str, access_token: str | None = No
             settings=settings,
             payment_provider=build_payment_provider(settings),
         )
+        if result is None:
+            raise HTTPException(status_code=404, detail="Job not found")
+        return result
+
+
+@app.post("/workspace/jobs/{job_id}/checkout/confirm", response_model=WorkspaceCheckoutView)
+def confirm_workspace_checkout_endpoint(
+    job_id: str,
+    request: WorkspaceCheckoutConfirmRequest = Body(...),
+    access_token: str | None = None,
+) -> WorkspaceCheckoutView:
+    with SessionLocal() as session:
+        _require_workspace_job_access(session, job_id, access_token)
+        try:
+            result = confirm_workspace_job_checkout(
+                session,
+                job_id,
+                request,
+                settings=settings,
+                payment_provider=build_payment_provider(settings),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         if result is None:
             raise HTTPException(status_code=404, detail="Job not found")
         return result

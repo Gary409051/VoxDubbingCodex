@@ -41,8 +41,11 @@ export interface WorkspaceCheckoutView {
   payment_status: "PENDING" | "PROCESSING" | "PAID" | "FAILED";
   unlock_status: "LOCKED" | "UNLOCKED";
   amount_due: number;
+  total_charge: number;
+  credits_applied: number;
   currency: string;
   checkout_state: "idle" | "awaiting_payment" | "unlocked" | string;
+  settlement_mode: string | null;
   provider: string;
   checkout_reference: string | null;
   checkout_url: string | null;
@@ -52,6 +55,7 @@ export interface WorkspaceCheckoutView {
 export interface WorkspaceJobView {
   job_id: string;
   status: ProcessingStatus;
+  job_alias: string | null;
   source_language: string;
   target_language: string;
   profile: string;
@@ -65,11 +69,16 @@ export interface WorkspaceJobView {
   updated_at: string;
   speaker_count: number;
   segment_count: number;
+  original_video_duration_seconds: number | null;
   estimated_dubbed_duration_seconds: number;
   progress: WorkspaceProgressView;
   preview: WorkspacePreviewView;
   unlock: WorkspaceUnlockView;
   quote: WorkspaceQuoteView;
+}
+
+export interface WorkspaceJobSummaryUpdate {
+  job_alias: string;
 }
 
 export interface TaskView {

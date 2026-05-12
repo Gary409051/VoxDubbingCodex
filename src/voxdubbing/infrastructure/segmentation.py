@@ -813,12 +813,16 @@ class SegmentOptimizer:
         )
 
     def _normalize_word(self, word: dict[str, Any]) -> dict[str, Any] | None:
-        start = word.get("start_seconds", word.get("start"))
-        end = word.get("end_seconds", word.get("end"))
-        if start is None or end is None:
-            return None
-        start_seconds = float(start) / 1000.0 if float(start) > 100 else float(start)
-        end_seconds = float(end) / 1000.0 if float(end) > 100 else float(end)
+        if word.get("start_seconds") is not None and word.get("end_seconds") is not None:
+            start_seconds = float(word["start_seconds"])
+            end_seconds = float(word["end_seconds"])
+        else:
+            start = word.get("start")
+            end = word.get("end")
+            if start is None or end is None:
+                return None
+            start_seconds = float(start) / 1000.0 if float(start) > 100 else float(start)
+            end_seconds = float(end) / 1000.0 if float(end) > 100 else float(end)
         if end_seconds <= start_seconds:
             return None
         return {

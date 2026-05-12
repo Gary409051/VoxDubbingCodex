@@ -1,6 +1,7 @@
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import { useI18n } from "../i18n/I18nProvider";
+import { readSafeReturnTo } from "../lib/returnTo";
 
 function formatMoney(amount: number, currency: string, locale: string) {
   return new Intl.NumberFormat(locale, {
@@ -11,7 +12,9 @@ function formatMoney(amount: number, currency: string, locale: string) {
 }
 
 export function PricingPage() {
+  const location = useLocation();
   const { locale, t } = useI18n();
+  const returnTo = readSafeReturnTo(location.search);
   const currency = "USD";
   const basePrice = formatMoney(1.79, currency, locale);
   const clonePrice = formatMoney(3.99, currency, locale);
@@ -26,6 +29,11 @@ export function PricingPage() {
     <div className="stack pricing-page">
       <section className="hero">
         <div className="pricing-hero">
+          {returnTo ? (
+            <Link className="context-return-link" to={returnTo}>
+              {t("backToCurrentJob")}
+            </Link>
+          ) : null}
           <div className="stack compact">
             <p className="eyebrow">{t("pricingHeroEyebrow")}</p>
             <h1>{t("pricingHeroTitle")}</h1>

@@ -15,18 +15,25 @@ afterEach(() => {
 });
 
 describe("AppShell", () => {
-  it("keeps upload and pricing in the top navigation while legal links stay in the footer", () => {
+  it("keeps home and pricing in the top navigation while legal links stay in the footer", () => {
     renderWithProviders(
       <AppShell>
         <div>Body content</div>
       </AppShell>,
+      { initialEntries: ["/jobs/job-1?access_token=token&tab=preview"] },
     );
 
     const nav = screen.getByRole("navigation", { name: "Primary" });
-    expect(within(nav).getByRole("link", { name: "Upload" })).toBeInTheDocument();
-    expect(within(nav).getByRole("link", { name: "Pricing" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Home" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Pricing" })).toHaveAttribute(
+      "href",
+      "/pricing?returnTo=%2Fjobs%2Fjob-1%3Faccess_token%3Dtoken%26tab%3Dpreview",
+    );
     expect(within(nav).queryByRole("link", { name: "Terms" })).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Sign in" })).toHaveAttribute(
+      "href",
+      "/signin?returnTo=%2Fjobs%2Fjob-1%3Faccess_token%3Dtoken%26tab%3Dpreview",
+    );
 
     const footer = screen.getByRole("contentinfo");
     expect(within(footer).getByRole("link", { name: "Terms" })).toBeInTheDocument();

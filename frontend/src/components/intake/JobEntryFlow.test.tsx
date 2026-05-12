@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
@@ -72,14 +72,47 @@ describe("JobEntryFlow", () => {
     await user.upload(sourceVideoInput, new File(["video"], "clip.mp4", { type: "video/mp4" }));
     expect(screen.queryByRole("heading", { name: /choose your workflow/i })).not.toBeInTheDocument();
 
-    await user.type(targetLanguageInput, "fr");
+    await user.selectOptions(targetLanguageInput, "fr");
 
     expect(screen.getByRole("heading", { name: /choose your workflow/i })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /automation/i })).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: /studio control/i })).toBeInTheDocument();
   });
 
-  it("submits and navigates to the created job route with access token when present", async () => {
+  it("accepts a dropped source video into the upload frame", async () => {
+    const user = userEvent.setup();
+
+    renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
+
+    const file = new File(["video"], "drop-test.mp4", { type: "video/mp4" });
+    const targetLanguageInput = screen.getByLabelText(/target language/i);
+    const dropzone = screen.getByLabelText(/choose source video/i).closest(".upload-dropzone");
+
+    if (!dropzone) {
+      throw new Error("Expected upload dropzone");
+    }
+
+    fireEvent.dragOver(dropzone, {
+      dataTransfer: {
+        types: ["Files"],
+        files: [file],
+      },
+    });
+    expect(dropzone).toHaveClass("drag-active");
+
+    fireEvent.drop(dropzone, {
+      dataTransfer: {
+        files: [file],
+      },
+    });
+
+    await user.selectOptions(targetLanguageInput, "fr");
+
+    expect(screen.getByText("drop-test.mp4")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: /choose your workflow/i })).toBeInTheDocument();
+  });
+
+  it("submits automation jobs into the preview route with the access token", async () => {
     const user = userEvent.setup();
     createWorkspaceJobMock.mockResolvedValue({
       job_id: "job-123",
@@ -99,8 +132,45 @@ describe("JobEntryFlow", () => {
 
     const file = new File(["video"], "clip.mp4", { type: "video/mp4" });
     await user.upload(screen.getByLabelText(/choose source video/i), file);
-    await user.type(screen.getByLabelText(/target language/i), "fr");
+    await user.selectOptions(screen.getByLabelText(/target language/i), "fr");
     await user.click(screen.getByRole("button", { name: /start automation/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent("/jobs/job-123?access_token=token-abc&tab=preview");
+    });
+
+    expect(createWorkspaceJobMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetLanguage: "fr",
+        mode: "instant",
+        file,
+      }),
+    );
+  });
+
+  it("keeps studio-control submissions on the base workspace route", async () => {
+    const user = userEvent.setup();
+    createWorkspaceJobMock.mockResolvedValue({
+      job_id: "job-123",
+      access_token: "token-abc",
+    });
+
+    render(
+      <MemoryRouter initialEntries={["/"]}>
+        <I18nProvider>
+          <Routes>
+            <Route path="/" element={<JobEntryFlow defaultTargetLanguage="" />} />
+            <Route path="/jobs/:jobId" element={<LocationProbe />} />
+          </Routes>
+        </I18nProvider>
+      </MemoryRouter>,
+    );
+
+    const file = new File(["video"], "clip.mp4", { type: "video/mp4" });
+    await user.upload(screen.getByLabelText(/choose source video/i), file);
+    await user.selectOptions(screen.getByLabelText(/target language/i), "fr");
+    await user.click(screen.getByRole("radio", { name: /studio control/i }));
+    await user.click(screen.getByRole("button", { name: /start studio control/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent("/jobs/job-123?access_token=token-abc");
@@ -109,7 +179,7 @@ describe("JobEntryFlow", () => {
     expect(createWorkspaceJobMock).toHaveBeenCalledWith(
       expect.objectContaining({
         targetLanguage: "fr",
-        mode: "instant",
+        mode: "studio",
         file,
       }),
     );
@@ -122,7 +192,7 @@ describe("JobEntryFlow", () => {
     renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
 
     await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
-    await user.type(screen.getByLabelText(/target language/i), "fr");
+    await user.selectOptions(screen.getByLabelText(/target language/i), "fr");
     await user.click(screen.getByRole("button", { name: /start automation/i }));
 
     expect(await screen.findByText("Backend said no")).toBeInTheDocument();
@@ -134,7 +204,7 @@ describe("JobEntryFlow", () => {
     renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
 
     await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
-    await user.type(screen.getByLabelText(/target language/i), "fr");
+    await user.selectOptions(screen.getByLabelText(/target language/i), "fr");
 
     const automation = screen.getByRole("radio", { name: /automation/i });
     const studio = screen.getByRole("radio", { name: /studio control/i });
@@ -157,7 +227,7 @@ describe("JobEntryFlow", () => {
     renderInRouter(<JobEntryFlow defaultTargetLanguage="" />);
 
     await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
-    await user.type(screen.getByLabelText(/target language/i), "fr");
+    await user.selectOptions(screen.getByLabelText(/target language/i), "fr");
 
     expect(screen.getByRole("button", { name: /start automation/i })).toBeInTheDocument();
 
@@ -230,8 +300,7 @@ describe("JobEntryFlow", () => {
     renderInRouter(<NewJobPage />);
 
     const targetLanguageInput = screen.getByLabelText(/target language/i);
-    await user.clear(targetLanguageInput);
-    await user.type(targetLanguageInput, "es");
+    await user.selectOptions(targetLanguageInput, "es");
     await user.upload(screen.getByLabelText(/choose source video/i), new File(["video"], "clip.mp4", { type: "video/mp4" }));
     await user.click(screen.getByRole("radio", { name: /studio control/i }));
 

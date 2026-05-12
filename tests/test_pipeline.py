@@ -9,8 +9,9 @@ from dataclasses import replace
 from pathlib import Path
 from urllib import request
 
+from fastapi import BackgroundTasks
+import pytest
 from sqlalchemy import select
-
 from voxdubbing.application.jobs import (
     apply_recommended_voice_to_workspace_speaker,
     apply_source_speaker_voice_to_workspace_speaker,
@@ -20,6 +21,7 @@ from voxdubbing.application.jobs import (
     apply_workspace_segment_to_final_mix,
     approve_workspace_diarization_review,
     complete_workspace_job_checkout,
+    confirm_workspace_job_checkout,
     get_account_workspace_view,
     create_saved_voice_from_upload,
     create_job,
@@ -51,6 +53,7 @@ from voxdubbing.application.jobs import (
     update_account_profile,
     update_workspace_segment_review_status,
     update_workspace_segment_workbench_draft,
+    update_workspace_job_summary,
     update_workspace_job_settings,
 )
 from voxdubbing.application.pipeline import create_pipeline_run, ensure_task
@@ -79,7 +82,7 @@ from voxdubbing.infrastructure.diarization import (
 from voxdubbing.infrastructure.diarization_review import build_diarization_preview_payload
 from voxdubbing.infrastructure.enrichment import enrich_canonical_job_understanding
 from voxdubbing.infrastructure.expression import LocalExpressionAnalyzer
-from voxdubbing.infrastructure.fish_audio_models import FishAudioModelSummary
+from voxdubbing.infrastructure.fish_audio_models import FishAudioModelCatalogClient, FishAudioModelSummary
 from voxdubbing.infrastructure.reconciliation import reconcile_speaker_views
 from voxdubbing.domain.contracts import (
     AccountProfileUpdate,
@@ -91,11 +94,13 @@ from voxdubbing.domain.contracts import (
     TranslationReviewSaveRequest,
     UpdateSavedVoiceRequest,
     VoiceReviewSaveRequest,
+    WorkspaceCheckoutConfirmRequest,
     SegmentMergeRequest,
     SegmentSplitRequest,
     SegmentWorkbenchDraft,
     SegmentWorkbenchRegenerateRequest,
     SegmentReviewStatusUpdate,
+    WorkspaceJobSummaryUpdate,
     WorkspaceJobSettings,
 )
 from voxdubbing.domain.enums import (
@@ -143,6 +148,7 @@ from voxdubbing.infrastructure.storage import LocalObjectStorage
 from voxdubbing.infrastructure.transcript_correction import (
     TranscriptCorrectionResult,
     StubTranscriptCorrector,
+    build_transcript_corrector,
     _apply_conservative_correction_guard,
 )
 from voxdubbing.infrastructure.tts import (
@@ -158,11 +164,17 @@ from voxdubbing.infrastructure.translation import (
     ConversationTranslationResult,
     StubTranslator,
     TranslationResult,
+    build_translator,
     build_translation_context_package,
     _build_translation_guidance,
 )
 from voxdubbing.infrastructure.voice_onboarding import EngineBackedVoiceOnboarder, VoiceOnboardingResult
-from voxdubbing.infrastructure.voice_engines import VoiceEngine, resolve_tts_engine_name, resolve_voice_clone_engine_name
+from voxdubbing.infrastructure.voice_engines import (
+    VoiceEngine,
+    build_voice_engine,
+    resolve_tts_engine_name,
+    resolve_voice_clone_engine_name,
+)
 from voxdubbing.infrastructure.voice_engines import build_fish_expression_prefix
 from voxdubbing.workers.db_worker import DemoPipelineWorker
 
@@ -276,7 +288,7 @@ class StubSpeechAnalyzer:
                     metadata={"provider": "assemblyai", "sentiment": {"label": "NEGATIVE", "confidence": 0.7}},
                 ),
             ],
-            raw_response={},
+            raw_response={"provider": "assemblyai", "language_code": "en"},
         )
 
 
@@ -547,9 +559,12 @@ def build_test_settings(db_path: Path, storage_root: Path) -> Settings:
         minimaxi_api_key=None,
         minimaxi_api_base_url="https://api.minimaxi.com/v1",
         minimaxi_model="MiniMax-M2.7",
+        google_cloud_translate_api_key=None,
+        google_cloud_translate_api_base_url="https://translation.googleapis.com",
         billing_currency="USD",
         billing_dubbing_rate_per_minute=2.4,
         billing_clone_rate_per_speaker=4.0,
+        billing_minimum_charge=0.5,
         billing_credit_packs=(
             "starter|10|10|Starter pack",
             "creator|25|24|Creator pack",
@@ -594,6 +609,8 @@ def test_load_settings_reads_repo_local_dotenv(tmp_path, monkeypatch):
                 "VOXDUBBING_ASSEMBLYAI_API_KEY=test-assembly-key",
                 "VOXDUBBING_TRANSLATION_PROVIDER=minimaxi",
                 "VOXDUBBING_MINIMAXI_API_KEY=test-minimaxi-key",
+                "VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_KEY=test-google-key",
+                "VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_BASE_URL=https://translation.googleapis.com",
                 "VOXDUBBING_TRANSLATION_PAUSE_AWARE=false",
                 "VOXDUBBING_TRANSLATION_PAUSE_BOUNDARY_MS=410",
                 "VOXDUBBING_TRANSLATION_MAX_PHRASE_WORDS=6",
@@ -618,6 +635,8 @@ def test_load_settings_reads_repo_local_dotenv(tmp_path, monkeypatch):
         "VOXDUBBING_ASSEMBLYAI_API_KEY",
         "VOXDUBBING_TRANSLATION_PROVIDER",
         "VOXDUBBING_MINIMAXI_API_KEY",
+        "VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_KEY",
+        "VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_BASE_URL",
         "VOXDUBBING_TRANSLATION_PAUSE_AWARE",
         "VOXDUBBING_TRANSLATION_PAUSE_BOUNDARY_MS",
         "VOXDUBBING_TRANSLATION_MAX_PHRASE_WORDS",
@@ -645,6 +664,8 @@ def test_load_settings_reads_repo_local_dotenv(tmp_path, monkeypatch):
     assert settings.assemblyai_api_key == "test-assembly-key"
     assert settings.translation_provider == "minimaxi"
     assert settings.minimaxi_api_key == "test-minimaxi-key"
+    assert getattr(settings, "google_cloud_translate_api_key", None) == "test-google-key"
+    assert getattr(settings, "google_cloud_translate_api_base_url", None) == "https://translation.googleapis.com"
     assert settings.translation_pause_aware is False
     assert settings.translation_pause_boundary_ms == 410
     assert settings.translation_max_phrase_words == 6
@@ -982,6 +1003,78 @@ def test_segment_optimizer_merges_short_multilingual_tail_after_pause():
     assert len(result.segments) == 1
     assert result.segments[0].start_seconds == 0.0
     assert result.segments[0].end_seconds == 5.5
+
+
+def test_segment_optimizer_keeps_pre_normalized_word_timestamps_beyond_100_seconds():
+    settings = build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store"))
+    optimizer = SegmentOptimizer(settings)
+    current_segments = [
+        SegmentationInputSegment(
+            speaker_id="speaker-1",
+            speaker_label="SPEAKER_01",
+            start_seconds=98.0,
+            end_seconds=113.0,
+            overlap=False,
+            metadata={},
+        ),
+    ]
+    speech_result = AssemblyAISpeechResult(
+        transcript_id="speech-pre-normalized-100s",
+        model_name="assemblyai:test",
+        utterances=[
+            AssemblyAIUtterance(
+                speaker_label="A",
+                start_seconds=98.043,
+                end_seconds=112.49,
+                text='Or looked at your friends\' lives and thought, "Why do they have all the luck?" But that way of thinking is eating away at your mental strength.',
+                confidence=0.95,
+                words=[
+                    {"text": "Or", "start_seconds": 98.043, "end_seconds": 98.22},
+                    {"text": "looked", "start_seconds": 98.22, "end_seconds": 98.604},
+                    {"text": "at", "start_seconds": 98.604, "end_seconds": 98.86},
+                    {"text": "your", "start_seconds": 98.86, "end_seconds": 99.005},
+                    {"text": "friends'", "start_seconds": 99.005, "end_seconds": 99.421},
+                    {"text": "But", "start_seconds": 109.923, "end_seconds": 110.003},
+                    {"text": "that", "start_seconds": 110.003, "end_seconds": 110.179},
+                    {"text": "way", "start_seconds": 110.179, "end_seconds": 110.276},
+                    {"text": "of", "start_seconds": 110.388, "end_seconds": 110.468},
+                    {"text": "thinking", "start_seconds": 110.468, "end_seconds": 110.853},
+                    {"text": "is", "start_seconds": 111.046, "end_seconds": 111.094},
+                    {"text": "eating", "start_seconds": 111.351, "end_seconds": 111.495},
+                    {"text": "away", "start_seconds": 111.591, "end_seconds": 111.848},
+                    {"text": "at", "start_seconds": 111.848, "end_seconds": 111.993},
+                    {"text": "your", "start_seconds": 111.993, "end_seconds": 112.105},
+                    {"text": "mental", "start_seconds": 112.153, "end_seconds": 112.49},
+                ],
+                metadata={},
+            ),
+        ],
+        raw_response={},
+    )
+
+    result = optimizer.optimize(
+        current_segments=current_segments,
+        speech_result=speech_result,
+        source_duration_seconds=113.0,
+    )
+
+    assert result.report["mode"] == "speech-guided"
+    assert result.segments
+    assert max(segment.end_seconds for segment in result.segments) > 110.0
+    assert all(segment.end_seconds > segment.start_seconds for segment in result.segments)
+
+
+def test_segment_optimizer_normalize_word_preserves_existing_second_offsets_past_100_seconds():
+    settings = build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store"))
+    optimizer = SegmentOptimizer(settings)
+
+    normalized = optimizer._normalize_word(  # type: ignore[attr-defined]
+        {"text": "thinking", "start_seconds": 110.468, "end_seconds": 110.853}
+    )
+
+    assert normalized is not None
+    assert normalized["start_seconds"] == 110.468
+    assert normalized["end_seconds"] == 110.853
 
 
 def test_segment_optimizer_splits_long_chinese_utterance_and_rejoins_short_tail_continuation():
@@ -2643,6 +2736,42 @@ def test_project_speech_result_to_segment_asr_reuses_full_audio_words_with_segme
     assert asr.words[1]["start_seconds"] == 0.7
 
 
+def test_project_speech_result_to_segment_asr_preserves_pre_normalized_second_offsets_after_100_seconds():
+    speech_result = AssemblyAISpeechResult(
+        transcript_id="assemblyai-transcript-100s",
+        model_name="universal-3-pro",
+        utterances=[
+            AssemblyAIUtterance(
+                speaker_label="A",
+                start_seconds=98.043,
+                end_seconds=112.49,
+                text="Or looked at your friends' lives and thought, why do they have all the luck? But that way of thinking is eating away at your mental strength.",
+                confidence=0.95,
+                words=[
+                    {"text": "Or", "start_seconds": 98.043, "end_seconds": 98.22, "confidence": 0.9},
+                    {"text": "looked", "start_seconds": 98.22, "end_seconds": 98.604, "confidence": 0.9},
+                    {"text": "thinking", "start_seconds": 110.468, "end_seconds": 110.853, "confidence": 0.95},
+                    {"text": "mental", "start_seconds": 112.153, "end_seconds": 112.49, "confidence": 0.96},
+                ],
+                metadata={"provider": "assemblyai"},
+            )
+        ],
+        raw_response={"language_code": "en"},
+    )
+
+    asr = project_speech_result_to_segment_asr(
+        speech_result,
+        segment_start_seconds=109.923,
+        segment_end_seconds=113.035,
+    )
+
+    assert asr.source_text == "thinking mental"
+    assert asr.words[0]["start_seconds"] == 0.545
+    assert asr.words[0]["end_seconds"] == 0.93
+    assert asr.words[1]["start_seconds"] == 2.23
+    assert asr.words[1]["end_seconds"] == 2.567
+
+
 def test_reconcile_speaker_views_reports_alignment_and_conflict():
     speakers = [
         type("SpeakerStub", (), {"speaker_id": "speaker-1", "label": "SPEAKER_00", "metadata_json": {}})(),
@@ -3031,7 +3160,96 @@ def test_create_job_initializes_product_presentation_state_and_workspace_view(tm
         assert view.unlock.payment_status == PaymentStatus.PENDING
         assert view.unlock.unlock_status == UnlockStatus.LOCKED
         assert view.unlock.full_result_locked is True
+        assert view.job_alias is None
+        assert view.original_video_duration_seconds is None
         assert view.estimated_dubbed_duration_seconds == 0.0
+
+
+def test_workspace_view_exposes_job_alias_and_original_video_duration(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", is_anonymous=True),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        input_video = session.scalar(
+            select(MediaAsset).where(MediaAsset.job_id == job.job_id, MediaAsset.kind == AssetKind.INPUT_VIDEO.value)
+        )
+        assert input_video is not None
+        input_video.metadata_json = {
+            **dict(input_video.metadata_json or {}),
+            "duration_seconds": 95.25,
+        }
+        presentation = session.get(Job, job.job_id).presentation_state  # type: ignore[union-attr]
+        assert presentation is not None
+        presentation.metadata_json = {
+            **dict(presentation.metadata_json or {}),
+            "job_alias": "Client demo",
+        }
+        session.commit()
+        token = presentation.access_token
+        job_id = job.job_id
+
+    with session_factory() as session:
+        view = get_workspace_job_view(session, job_id, access_token=token, settings=settings)
+        assert view is not None
+        assert view.job_alias == "Client demo"
+        assert view.original_video_duration_seconds == 95.25
+
+
+def test_workspace_job_summary_update_persists_and_clears_job_alias(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", is_anonymous=True),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+
+    with session_factory() as session:
+        updated = update_workspace_job_summary(
+            session,
+            job_id,
+            WorkspaceJobSummaryUpdate(job_alias="  Launch reel  "),
+            settings=settings,
+        )
+        assert updated is not None
+        assert updated.job_alias == "Launch reel"
+
+        cleared = update_workspace_job_summary(
+            session,
+            job_id,
+            WorkspaceJobSummaryUpdate(job_alias="   "),
+            settings=settings,
+        )
+        assert cleared is not None
+        assert cleared.job_alias is None
+        reloaded = get_workspace_job_view(session, job_id, access_token=token, settings=settings)
+        assert reloaded is not None
+        assert reloaded.job_alias is None
 
 
 def test_workspace_view_uses_studio_checkpoint_approvals_for_step_progression(tmp_path):
@@ -3245,6 +3463,15 @@ def test_workspace_view_can_expose_ready_preview_state(tmp_path):
         )
         session.add(
             MediaAsset(
+                asset_id="preview-video-sample",
+                job_id=job.job_id,
+                kind=AssetKind.PREVIEW_VIDEO.value,
+                uri="file:///tmp/preview-sample.mp4",
+                metadata_json={"watermarked": True},
+            )
+        )
+        session.add(
+            MediaAsset(
                 asset_id="final-video-preview",
                 job_id=job.job_id,
                 kind=AssetKind.FINAL_VIDEO.value,
@@ -3261,7 +3488,15 @@ def test_workspace_view_can_expose_ready_preview_state(tmp_path):
         view = get_workspace_job_view(session, job_id, access_token=presentation.access_token)
         assert view is not None
         assert view.preview.status == PreviewStatus.READY
-        assert view.preview.uri == "file:///tmp/final-preview.mp4"
+        assert view.preview.uri == "file:///tmp/preview-sample.mp4"
+        assert view.preview.is_watermarked is True
+
+        presentation.unlock_status = UnlockStatus.UNLOCKED.value
+        session.commit()
+        unlocked_view = get_workspace_job_view(session, job_id, access_token=presentation.access_token)
+        assert unlocked_view is not None
+        assert unlocked_view.preview.uri == "file:///tmp/final-preview.mp4"
+        assert unlocked_view.preview.is_watermarked is False
 
 
 def test_workspace_view_requires_access_token_for_anonymous_jobs(tmp_path):
@@ -3416,6 +3651,156 @@ def test_workspace_job_view_quote_uses_selected_dub_scope_and_clone_counts(tmp_p
         assert view.quote.credits_applied == 2.0
         assert view.quote.total_charge == 4.48
         assert view.quote.amount_due == 2.48
+
+
+def test_workspace_job_view_quote_applies_minimum_charge_for_small_jobs(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            Segment(
+                segment_id="tiny-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=12.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+        session.commit()
+
+    with session_factory() as session:
+        view = get_workspace_job_view(session, job_id, access_token=token, settings=settings)
+        assert view is not None
+        assert view.quote.dubbing_charge == 0.5
+        assert view.quote.cloning_charge == 0.0
+        assert view.quote.total_charge == 0.5
+        assert view.quote.amount_due == 0.5
+
+
+def test_workspace_job_view_quote_stabilizes_small_dubbing_only_amounts(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), billing_dubbing_rate_per_minute=1.79)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    job_ids: list[tuple[str, str | None]] = []
+    for index, end_seconds in enumerate((22.868, 24.021), start=1):
+        with session_factory() as session:
+            job = create_job(
+                session,
+                storage,
+                JobCreateRequest(source_language="en", target_language="zh"),
+                upload_path=source_video,
+                upload_filename=f"source-{index}.mp4",
+            )
+            session.add(
+                Segment(
+                    segment_id=f"stable-quote-seg-{index}",
+                    job_id=job.job_id,
+                    speaker_id=None,
+                    start_seconds=0.0,
+                    end_seconds=end_seconds,
+                    overlap=False,
+                    status=ProcessingStatus.DONE.value,
+                    metadata_json={},
+                )
+            )
+            token = job.presentation_state.access_token  # type: ignore[union-attr]
+            job_ids.append((job.job_id, token))
+            session.commit()
+
+    observed_amounts: list[float] = []
+    observed_dubbing_charges: list[float] = []
+    for job_id, token in job_ids:
+        with session_factory() as session:
+            view = get_workspace_job_view(session, job_id, access_token=token, settings=settings)
+            assert view is not None
+            observed_amounts.append(view.quote.amount_due)
+            observed_dubbing_charges.append(view.quote.dubbing_charge)
+
+    assert observed_dubbing_charges == [0.7, 0.7]
+    assert observed_amounts == [0.7, 0.7]
+
+
+def test_workspace_job_view_freezes_first_refined_instant_quote(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), billing_dubbing_rate_per_minute=1.79)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            Segment(
+                segment_id="freeze-quote-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=24.021,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        token = job.presentation_state.access_token  # type: ignore[union-attr]
+        job_id = job.job_id
+        session.commit()
+
+    with session_factory() as session:
+        first_view = get_workspace_job_view(session, job_id, access_token=token, settings=settings)
+        assert first_view is not None
+        assert first_view.quote.dubbing_charge == 0.7
+        refreshed_job = session.get(Job, job_id)
+        snapshot = dict((refreshed_job.presentation_state.metadata_json if refreshed_job and refreshed_job.presentation_state else {}).get("billing_quote_snapshot") or {})
+        assert snapshot["quote"]["dubbing_charge"] == 0.7
+        assert snapshot["quote"]["total_charge"] == 0.7
+
+    with session_factory() as session:
+        segment = session.get(Segment, "freeze-quote-seg-1")
+        assert segment is not None
+        segment.end_seconds = 30.0
+        session.commit()
+
+    with session_factory() as session:
+        second_view = get_workspace_job_view(session, job_id, access_token=token, settings=settings)
+        assert second_view is not None
+        assert second_view.quote.dubbed_duration_seconds == 24.021
+        assert second_view.quote.dubbing_charge == 0.7
+        assert second_view.quote.total_charge == 0.7
+        assert second_view.quote.amount_due == 0.7
 
 
 def test_credit_wallet_top_up_creates_wallet_and_history(tmp_path):
@@ -4010,14 +4395,31 @@ def test_workspace_checkout_can_start_and_complete_payment(tmp_path):
             payment_provider=build_payment_provider(settings),
         )
         assert checkout is not None
-        assert checkout.payment_status == PaymentStatus.PROCESSING
+        assert checkout.payment_status == PaymentStatus.PENDING
         assert checkout.unlock_status == UnlockStatus.LOCKED
-        assert checkout.checkout_state == "awaiting_payment"
-        assert checkout.checkout_reference is not None
+        assert checkout.checkout_state == "confirmation_required"
+        assert checkout.checkout_reference is None
+        assert checkout.checkout_url is None
+        payment_attempt = session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job_id))
+        assert payment_attempt is None
+
+        confirmed = confirm_workspace_job_checkout(
+            session,
+            job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert confirmed is not None
+        assert confirmed.payment_status == PaymentStatus.PROCESSING
+        assert confirmed.unlock_status == UnlockStatus.LOCKED
+        assert confirmed.checkout_state == "awaiting_payment"
+        assert confirmed.checkout_reference is not None
+
         payment_attempt = session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job_id))
         assert payment_attempt is not None
         assert payment_attempt.provider == "stripe_checkout"
-        assert payment_attempt.provider_reference == checkout.checkout_reference
+        assert payment_attempt.provider_reference == confirmed.checkout_reference
         assert payment_attempt.status == PaymentStatus.PROCESSING
 
         completed = complete_workspace_job_checkout(session, job_id, settings=settings)
@@ -4063,9 +4465,20 @@ def test_workspace_checkout_unlocks_immediately_when_amount_due_is_zero(tmp_path
                 keep_original_segment_ids=[],
             ),
         )
-        result = start_workspace_job_checkout(
+        preview = start_workspace_job_checkout(
             session,
             job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert preview is not None
+        assert preview.payment_status == PaymentStatus.PENDING
+        assert preview.unlock_status == UnlockStatus.LOCKED
+        assert preview.checkout_state == "confirmation_required"
+        result = confirm_workspace_job_checkout(
+            session,
+            job.job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
             settings=settings,
             payment_provider=build_payment_provider(settings),
         )
@@ -4121,12 +4534,746 @@ def test_workspace_checkout_backfills_legacy_presentation_state(tmp_path):
             payment_provider=build_payment_provider(settings),
         )
         assert checkout is not None
-        assert checkout.payment_status == PaymentStatus.PROCESSING
+        assert checkout.payment_status == PaymentStatus.PENDING
         refreshed = session.get(Job, job_id)
         assert refreshed is not None
         assert refreshed.presentation_state is not None
         assert refreshed.presentation_state.mode == JobMode.INSTANT
         assert refreshed.presentation_state.unlock_status == UnlockStatus.LOCKED
+
+
+def test_workspace_checkout_return_urls_preserve_access_token_for_anonymous_jobs(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh", is_anonymous=True),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            Segment(
+                segment_id="anonymous-checkout-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=12.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+        job_id = job.job_id
+        access_token = job.presentation_state.access_token  # type: ignore[union-attr]
+
+    with session_factory() as session:
+        checkout = confirm_workspace_job_checkout(
+            session,
+            job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert checkout is not None
+        payment_attempt = session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job_id))
+        assert payment_attempt is not None
+        success_url = str((payment_attempt.metadata_json or {}).get("success_url") or "")
+        cancel_url = str((payment_attempt.metadata_json or {}).get("cancel_url") or "")
+        assert access_token is not None
+        assert f"access_token={access_token}" in success_url
+        assert f"access_token={access_token}" in cancel_url
+
+
+def test_workspace_checkout_confirmation_returns_wallet_only_mode(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-wallet-only-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-wallet-only-1",
+                account_key="acct-checkout-wallet-only-1",
+                currency="USD",
+                balance=5.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-wallet-only-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=30.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+
+        checkout = start_workspace_job_checkout(
+            session,
+            job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+
+        assert checkout is not None
+        assert checkout.settlement_mode == "wallet_only"
+        assert checkout.total_charge == 1.2
+        assert checkout.credits_applied == 1.2
+        assert checkout.amount_due == 0.0
+        assert checkout.checkout_state == "confirmation_required"
+        assert session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job.job_id)) is None
+
+
+def test_workspace_checkout_confirmation_returns_wallet_plus_stripe_mode(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-wallet-plus-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-wallet-plus-1",
+                account_key="acct-checkout-wallet-plus-1",
+                currency="USD",
+                balance=3.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-wallet-plus-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=120.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+
+        checkout = start_workspace_job_checkout(
+            session,
+            job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+
+        assert checkout is not None
+        assert checkout.settlement_mode == "wallet_plus_stripe"
+        assert checkout.total_charge == 4.8
+        assert checkout.credits_applied == 3.0
+        assert checkout.amount_due == 1.8
+        assert checkout.checkout_state == "confirmation_required"
+        assert session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job.job_id)) is None
+
+
+def test_workspace_checkout_preserves_minimum_stripe_amount_due_when_credits_would_leave_too_small_remainder(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-minimum-due-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-minimum-due-1",
+                account_key="acct-checkout-minimum-due-1",
+                currency="USD",
+                balance=1.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-minimum-due-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=30.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+
+        preview = start_workspace_job_checkout(
+            session,
+            job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+
+        assert preview is not None
+        assert preview.total_charge == 1.2
+        assert preview.credits_applied == 0.7
+        assert preview.amount_due == 0.5
+        assert preview.settlement_mode == "wallet_plus_stripe"
+
+        confirmed = confirm_workspace_job_checkout(
+            session,
+            job.job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+
+        assert confirmed is not None
+        assert confirmed.credits_applied == 0.7
+        assert confirmed.amount_due == 0.5
+        assert confirmed.settlement_mode == "wallet_plus_stripe"
+        payment_attempt = session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job.job_id))
+        assert payment_attempt is not None
+        assert payment_attempt.amount_due == 0.5
+        assert payment_attempt.metadata_json["credits_applied"] == 0.7
+
+
+def test_workspace_checkout_confirmation_returns_stripe_only_mode(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-stripe-only-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=30.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+
+        checkout = start_workspace_job_checkout(
+            session,
+            job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+
+        assert checkout is not None
+        assert checkout.settlement_mode == "stripe_only"
+        assert checkout.total_charge == 1.2
+        assert checkout.credits_applied == 0.0
+        assert checkout.amount_due == 1.2
+        assert checkout.checkout_state == "confirmation_required"
+        assert session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job.job_id)) is None
+
+
+def test_workspace_checkout_with_enough_credits_unlocks_only_after_confirmation(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-enough-credits-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-enough-credits-1",
+                account_key="acct-checkout-enough-credits-1",
+                currency="USD",
+                balance=5.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-enough-credits-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=30.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+
+        preview = start_workspace_job_checkout(
+            session,
+            job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert preview is not None
+        assert preview.checkout_state == "confirmation_required"
+        assert session.get(Job, job.job_id).presentation_state.unlock_status == UnlockStatus.LOCKED  # type: ignore[union-attr]
+
+        confirmed = confirm_workspace_job_checkout(
+            session,
+            job.job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert confirmed is not None
+        assert confirmed.checkout_state == "unlocked"
+        assert confirmed.payment_status == PaymentStatus.PAID
+        assert confirmed.unlock_status == UnlockStatus.UNLOCKED
+        wallet = session.get(CreditWallet, "wallet-checkout-enough-credits-1")
+        assert wallet is not None
+        assert wallet.balance == 3.8
+
+
+def test_workspace_checkout_partial_credits_create_remainder_checkout_only_after_confirmation(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-partial-credits-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-partial-credits-1",
+                account_key="acct-checkout-partial-credits-1",
+                currency="USD",
+                balance=3.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-partial-credits-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=120.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+
+        preview = start_workspace_job_checkout(
+            session,
+            job.job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert preview is not None
+        assert preview.checkout_state == "confirmation_required"
+        assert session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job.job_id)) is None
+        wallet = session.get(CreditWallet, "wallet-checkout-partial-credits-1")
+        assert wallet is not None
+        assert wallet.balance == 3.0
+
+        confirmed = confirm_workspace_job_checkout(
+            session,
+            job.job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert confirmed is not None
+        assert confirmed.checkout_state == "awaiting_payment"
+        assert confirmed.total_charge == 4.8
+        assert confirmed.credits_applied == 3.0
+        assert confirmed.amount_due == 1.8
+        payment_attempt = session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job.job_id))
+        assert payment_attempt is not None
+        assert payment_attempt.amount_due == 1.8
+        assert (payment_attempt.metadata_json or {}).get("reserved_credits") == 3.0
+        session.refresh(wallet)
+        assert wallet.balance == 0.0
+
+
+def test_confirm_workspace_checkout_prevents_double_reservation_across_sessions(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-double-reserve-1",
+                account_key="acct-checkout-double-reserve-1",
+                currency="USD",
+                balance=1.2,
+                metadata_json={},
+            )
+        )
+        job_ids: list[str] = []
+        for index in (1, 2):
+            job = create_job(
+                session,
+                storage,
+                JobCreateRequest(
+                    source_language="en",
+                    target_language="zh",
+                    is_anonymous=False,
+                    account_key="acct-checkout-double-reserve-1",
+                ),
+                upload_path=source_video,
+                upload_filename=f"source-{index}.mp4",
+            )
+            session.add(
+                Segment(
+                    segment_id=f"checkout-double-reserve-seg-{index}",
+                    job_id=job.job_id,
+                    speaker_id=None,
+                    start_seconds=0.0,
+                    end_seconds=30.0,
+                    overlap=False,
+                    status=ProcessingStatus.DONE.value,
+                    metadata_json={},
+                )
+            )
+            job_ids.append(job.job_id)
+        session.commit()
+
+    session_a = session_factory()
+    session_b = session_factory()
+    try:
+        preview_a = start_workspace_job_checkout(
+            session_a,
+            job_ids[0],
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        preview_b = start_workspace_job_checkout(
+            session_b,
+            job_ids[1],
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert preview_a is not None
+        assert preview_b is not None
+        assert preview_a.credits_applied == 1.2
+        assert preview_b.credits_applied == 1.2
+
+        confirmed_a = confirm_workspace_job_checkout(
+            session_a,
+            job_ids[0],
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert confirmed_a is not None
+        assert confirmed_a.checkout_state == "unlocked"
+
+        confirmed_b = confirm_workspace_job_checkout(
+            session_b,
+            job_ids[1],
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert confirmed_b is not None
+        assert confirmed_b.settlement_mode == "stripe_only"
+        assert confirmed_b.credits_applied == 0.0
+        assert confirmed_b.amount_due == 1.2
+
+        with session_factory() as verification_session:
+            wallet = verification_session.get(CreditWallet, "wallet-checkout-double-reserve-1")
+            assert wallet is not None
+            assert wallet.balance == 0.0
+            attempts = verification_session.scalars(
+                select(PaymentAttempt).where(PaymentAttempt.job_id.in_(job_ids)).order_by(PaymentAttempt.created_at.asc())
+            ).all()
+            assert len(attempts) == 2
+            assert attempts[0].job_id == job_ids[0]
+            assert attempts[0].metadata_json.get("reserved_credits") == 1.2
+            assert attempts[1].job_id == job_ids[1]
+            assert attempts[1].metadata_json.get("reserved_credits") == 0.0
+            assert attempts[1].metadata_json.get("settlement_mode") == "stripe_only"
+    finally:
+        session_a.close()
+        session_b.close()
+
+
+def test_wallet_top_up_during_pending_reservation_preserves_available_balance(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-topup-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-topup-1",
+                account_key="acct-checkout-topup-1",
+                currency="USD",
+                balance=3.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-topup-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=120.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+        job_id = job.job_id
+
+        confirmed = confirm_workspace_job_checkout(
+            session,
+            job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert confirmed is not None
+        assert confirmed.checkout_state == "awaiting_payment"
+        wallet = session.get(CreditWallet, "wallet-checkout-topup-1")
+        assert wallet is not None
+        assert wallet.balance == 0.0
+
+        topped_up = top_up_credit_wallet(
+            session,
+            "acct-checkout-topup-1",
+            CreditWalletTopUpRequest(amount=5.0),
+        )
+        assert topped_up.balance == 5.0
+
+    with session_factory() as verification_session:
+        refreshed = start_workspace_job_checkout(
+            verification_session,
+            job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert refreshed is not None
+        assert refreshed.checkout_state == "awaiting_payment"
+        assert refreshed.total_charge == 4.8
+        assert refreshed.credits_applied == 3.0
+        assert refreshed.amount_due == 1.8
+
+        job_view = get_workspace_job_view(
+            verification_session,
+            job_id,
+            access_token=verification_session.get(Job, job_id).presentation_state.access_token,  # type: ignore[union-attr]
+            settings=settings,
+        )
+        assert job_view is not None
+        assert job_view.quote.available_credits == 5.0
+        assert job_view.quote.credits_applied == 3.0
+        assert job_view.quote.amount_due == 1.8
+
+
+def test_failed_checkout_releases_reserved_credits_once(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(build_test_settings(db_path, storage_root), payment_provider="mock_stripe")
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    source_video.write_text("video placeholder", encoding="utf-8")
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(
+                source_language="en",
+                target_language="zh",
+                is_anonymous=False,
+                account_key="acct-checkout-release-once-1",
+            ),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        session.add(
+            CreditWallet(
+                wallet_id="wallet-checkout-release-once-1",
+                account_key="acct-checkout-release-once-1",
+                currency="USD",
+                balance=3.0,
+                metadata_json={},
+            )
+        )
+        session.add(
+            Segment(
+                segment_id="checkout-release-once-seg-1",
+                job_id=job.job_id,
+                speaker_id=None,
+                start_seconds=0.0,
+                end_seconds=120.0,
+                overlap=False,
+                status=ProcessingStatus.DONE.value,
+                metadata_json={},
+            )
+        )
+        session.commit()
+        job_id = job.job_id
+
+        checkout = confirm_workspace_job_checkout(
+            session,
+            job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert checkout is not None
+        payment_attempt = session.scalar(select(PaymentAttempt).where(PaymentAttempt.job_id == job_id))
+        wallet = session.get(CreditWallet, "wallet-checkout-release-once-1")
+        assert payment_attempt is not None
+        assert wallet is not None
+
+        event = build_payment_provider(settings).parse_webhook_event(
+            {
+                "type": "payment_intent.payment_failed",
+                "data": {"object": {"id": payment_attempt.provider_reference}},
+            }
+        )
+        assert event is not None
+        first_result = apply_workspace_payment_event(session, event=event)
+        second_result = apply_workspace_payment_event(session, event=event)
+        assert first_result is not None
+        assert second_result is not None
+        session.refresh(wallet)
+        session.refresh(payment_attempt)
+        assert wallet.balance == 3.0
+        assert payment_attempt.metadata_json["released_credits"] == 3.0
+        ledger_entries = session.scalars(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.wallet_id == wallet.wallet_id)
+        ).all()
+        assert [entry.entry_type for entry in ledger_entries] == ["reserve", "release"]
 
 
 def test_workspace_checkout_reserves_and_releases_credits_on_failed_payment(tmp_path):
@@ -4177,9 +5324,17 @@ def test_workspace_checkout_reserves_and_releases_credits_on_failed_payment(tmp_
         job_id = job.job_id
 
     with session_factory() as session:
-        checkout = start_workspace_job_checkout(
+        preview = start_workspace_job_checkout(
             session,
             job_id,
+            settings=settings,
+            payment_provider=build_payment_provider(settings),
+        )
+        assert preview is not None
+        checkout = confirm_workspace_job_checkout(
+            session,
+            job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
             settings=settings,
             payment_provider=build_payment_provider(settings),
         )
@@ -4243,9 +5398,17 @@ def test_workspace_payment_event_can_settle_checkout_by_provider_reference(tmp_p
             )
         )
         session.commit()
-        checkout = start_workspace_job_checkout(
+        preview = start_workspace_job_checkout(
             session,
             job.job_id,
+            settings=settings,
+            payment_provider=provider,
+        )
+        assert preview is not None
+        checkout = confirm_workspace_job_checkout(
+            session,
+            job.job_id,
+            WorkspaceCheckoutConfirmRequest(use_credits=True),
             settings=settings,
             payment_provider=provider,
         )
@@ -4321,6 +5484,85 @@ def test_stripe_payment_provider_creates_checkout_session_with_real_shape(tmp_pa
     assert "client_reference_id=job-123" in body
     assert "line_items%5B0%5D%5Bprice_data%5D%5Bunit_amount%5D=448" in body
     assert "metadata%5Bjob_id%5D=job-123" in body
+
+
+def test_fish_audio_dialogue_request_sends_user_agent_headers(monkeypatch):
+    settings = replace(
+        build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store")),
+        tts_engine="fish_audio",
+        fish_audio_api_key="fish_test_key",
+    )
+    engine = build_voice_engine(settings, "fish_audio")
+    captured_request: request.Request | None = None
+
+    class StubResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self) -> bytes:
+            return b"wav-bytes"
+
+    def fake_urlopen(req: request.Request, timeout: int):
+        nonlocal captured_request
+        captured_request = req
+        assert timeout == settings.tts_timeout_seconds
+        return StubResponse()
+
+    monkeypatch.setattr("voxdubbing.infrastructure.voice_engines.request.urlopen", fake_urlopen)
+
+    result = engine.synthesize_dialogue(
+        text="Hello from Vox Dubbing.",
+        target_language="en",
+        speaker_reference_ids=[],
+        speaker_map=[],
+        duration_seconds=1.2,
+        metadata={},
+    )
+
+    assert result.audio_bytes == b"wav-bytes"
+    assert captured_request is not None
+    assert captured_request.headers["Authorization"] == "Bearer fish_test_key"
+    assert captured_request.headers["User-agent"] == "VoxDubbing/0.1"
+    assert captured_request.headers["Accept"] == "*/*"
+    assert captured_request.headers["Model"] == settings.fish_audio_tts_model
+
+
+def test_fish_audio_model_catalog_request_sends_user_agent_headers(monkeypatch):
+    settings = replace(
+        build_test_settings(Path("/tmp/voxdubbing.db"), Path("/tmp/object_store")),
+        fish_audio_api_key="fish_test_key",
+    )
+    client = FishAudioModelCatalogClient(settings)
+    captured_request: request.Request | None = None
+
+    class StubResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps({"items": []}).encode("utf-8")
+
+    def fake_urlopen(req: request.Request, timeout: int):
+        nonlocal captured_request
+        captured_request = req
+        assert timeout == settings.tts_timeout_seconds
+        return StubResponse()
+
+    monkeypatch.setattr("voxdubbing.infrastructure.fish_audio_models.request.urlopen", fake_urlopen)
+
+    models = client.list_models(target_language="en")
+
+    assert models == []
+    assert captured_request is not None
+    assert captured_request.headers["Authorization"] == "Bearer fish_test_key"
+    assert captured_request.headers["User-agent"] == "VoxDubbing/0.1"
+    assert captured_request.headers["Accept"] == "*/*"
 
 
 def test_stripe_payment_provider_verifies_signed_webhook_and_maps_failed_payment_by_job_id(tmp_path):
@@ -5553,6 +6795,82 @@ def test_minimaxi_client_wraps_read_timeout(monkeypatch):
         raise AssertionError("expected MiniMaxi timeout to be wrapped in RuntimeError")
 
 
+def test_google_cloud_translator_uses_api_key_translate_endpoint(monkeypatch, tmp_path):
+    settings = replace(
+        build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store"),
+        translation_provider="google_cloud",
+    )
+    object.__setattr__(settings, "google_cloud_translate_api_key", "test-google-key")
+    object.__setattr__(settings, "google_cloud_translate_api_base_url", "https://translation.googleapis.com")
+
+    captured: dict[str, object] = {}
+
+    class _FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+        def read(self):
+            return json.dumps(
+                {
+                    "data": {
+                        "translations": [
+                            {
+                                "translatedText": "Bonjour tout le monde",
+                            }
+                        ]
+                    }
+                }
+            ).encode("utf-8")
+
+    def _fake_urlopen(req, timeout):
+        captured["url"] = req.full_url
+        captured["headers"] = dict(req.header_items())
+        captured["body"] = json.loads(req.data.decode("utf-8"))
+        captured["timeout"] = timeout
+        return _FakeResponse()
+
+    monkeypatch.setattr(request, "urlopen", _fake_urlopen)
+
+    translator = build_translator(settings)
+    result = translator.translate(
+        source_text="Hello world",
+        source_language="en",
+        target_language="fr",
+        segment_duration_seconds=1.2,
+        source_words=[],
+        expression_features={},
+        context_package=None,
+    )
+
+    assert result.translated_text == "Bonjour tout le monde"
+    assert result.notes["provider"] == "google_cloud"
+    assert result.model_name == "google-cloud-translate-basic-v2"
+    assert captured["url"] == "https://translation.googleapis.com/language/translate/v2?key=test-google-key"
+    assert captured["headers"] == {"Content-type": "application/json"}
+    assert captured["body"] == {
+        "q": ["Hello world"],
+        "source": "en",
+        "target": "fr",
+        "format": "text",
+    }
+    assert captured["timeout"] == 60.0
+
+
+def test_google_cloud_translation_provider_falls_back_to_stub_transcript_corrector(tmp_path):
+    settings = replace(
+        build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store"),
+        translation_provider="google_cloud",
+        google_cloud_translate_api_key="test-google-key",
+    )
+
+    corrector = build_transcript_corrector(settings)
+
+    assert isinstance(corrector, StubTranscriptCorrector)
+
+
 def test_ffmpeg_audio_extractor_surfaces_stderr(monkeypatch, tmp_path):
     settings = build_test_settings(tmp_path / "voxdubbing.db", tmp_path / "object_store")
     storage = LocalObjectStorage(tmp_path / "object_store")
@@ -5995,6 +7313,7 @@ def test_assemblyai_speech_provider_runs_to_completion(tmp_path, monkeypatch):
         assert detail.speakers[1].voice_profile is not None
         assert detail.speakers[0].voice_profile["voice_id"] != detail.speakers[1].voice_profile["voice_id"]
         assert detail.speakers[0].voice_profile.get("assignment_notes") is not None
+        assert any(asset.kind == "PREVIEW_VIDEO" for asset in detail.assets)
         canonical_asset = next(asset for asset in detail.assets if asset.kind == "CANONICAL_METADATA")
         canonical_payload = json.loads(storage.uri_to_path(canonical_asset.uri).read_text(encoding="utf-8"))
         assert canonical_payload["media"]["speech_metadata_uri"] is not None
@@ -6006,6 +7325,88 @@ def test_assemblyai_speech_provider_runs_to_completion(tmp_path, monkeypatch):
         assert canonical_payload["segments"][0]["tts_plan"]["resolved_plan"] is not None
         final_video_asset = next(asset for asset in detail.assets if asset.kind == "FINAL_VIDEO")
         assert probe_stream_types(storage.uri_to_path(final_video_asset.uri)) == {"audio", "video"}
+
+
+def test_assemblyai_speech_provider_detects_auto_source_language(tmp_path, monkeypatch):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+
+    monkeypatch.setenv("VOXDUBBING_DATABASE_URL", f"sqlite:///{db_path}")
+    monkeypatch.setenv("VOXDUBBING_STORAGE_ROOT", str(storage_root))
+    monkeypatch.setenv("VOXDUBBING_FFMPEG_PATH", "ffmpeg")
+    monkeypatch.setenv("VOXDUBBING_FFPROBE_PATH", "ffprobe")
+    monkeypatch.setenv("VOXDUBBING_SPEECH_PROVIDER", "assemblyai")
+
+    settings = replace(
+        build_test_settings(db_path, storage_root),
+        speech_provider="assemblyai",
+        diarization_provider="assemblyai",
+        asr_provider="assemblyai",
+    )
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source-auto.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=2",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source_video),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="auto", target_language="en"),
+            upload_path=source_video,
+            upload_filename="source-auto.mp4",
+        )
+        job_id = job.job_id
+
+    worker = DemoPipelineWorker(
+        settings=settings,
+        audio_extractor=FFmpegAudioExtractor(settings, storage),
+        speech_analyzer=StubSpeechAnalyzer(),
+        transcript_corrector=StubTranscriptCorrector(),
+        translator=StubTranslator(),
+        tts_provider=StubTTSProvider(),
+    )
+    while worker.run_once():
+        pass
+
+    with session_factory() as session:
+        persisted_job = session.get(Job, job_id)
+        assert persisted_job is not None
+        assert persisted_job.source_language == "en"
+        speech_asset = session.scalar(
+            select(MediaAsset).where(
+                MediaAsset.job_id == job_id,
+                MediaAsset.kind == AssetKind.SPEECH_METADATA.value,
+            )
+        )
+        assert speech_asset is not None
+        assert speech_asset.metadata_json["detected_language"] == "en"
+        detail = get_job_detail(session, job_id)
+        assert detail is not None
+        assert detail.status == ProcessingStatus.DONE
 
 
 def test_fish_audio_native_speech_provider_runs_to_completion(tmp_path, monkeypatch):
@@ -7148,3 +8549,180 @@ def test_refresh_job_terminal_state_marks_lingering_segments_done_after_final_vi
         assert segment is not None
         assert detail.status == ProcessingStatus.DONE
         assert segment.status == ProcessingStatus.DONE.value
+
+
+def test_refresh_job_terminal_state_marks_job_failed_when_terminal_task_failed(tmp_path):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = build_test_settings(db_path, storage_root)
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source_video),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        task = session.scalar(select(Task).where(Task.job_id == job.job_id))
+        assert task is not None
+        task.status = ProcessingStatus.FAILED.value
+        task.error_message = "voice onboarding crashed"
+        session.commit()
+        job_id = job.job_id
+
+    worker = DemoPipelineWorker(
+        settings=settings,
+        audio_extractor=FFmpegAudioExtractor(settings, storage),
+        diarizer=StubDiarizer(),
+        transcriber=StubTranscriber(),
+        transcript_corrector=StubTranscriptCorrector(),
+        translator=StubTranslator(),
+        tts_provider=StubTTSProvider(),
+    )
+    worker._refresh_job_terminal_state(job_id)
+
+    with session_factory() as session:
+        detail = get_job_detail(session, job_id)
+        assert detail is not None
+        assert detail.status == ProcessingStatus.FAILED
+
+
+def test_voice_onboard_survives_fish_catalog_lookup_failure(tmp_path, monkeypatch):
+    db_path = tmp_path / "voxdubbing.db"
+    storage_root = tmp_path / "object_store"
+    settings = replace(
+        build_test_settings(db_path, storage_root),
+        tts_engine="fish_audio",
+        fish_audio_reference_ids=(),
+    )
+    session_factory = init_database(settings)
+    storage = LocalObjectStorage(storage_root)
+
+    source_video = tmp_path / "source.mp4"
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x240:d=3",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=3",
+            "-shortest",
+            "-c:v",
+            "libx264",
+            "-c:a",
+            "aac",
+            str(source_video),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    with session_factory() as session:
+        job = create_job(
+            session,
+            storage,
+            JobCreateRequest(source_language="en", target_language="zh"),
+            upload_path=source_video,
+            upload_filename="source.mp4",
+        )
+        job_id = job.job_id
+
+    def failing_list_models(self, *, target_language=None):
+        raise RuntimeError("catalog unavailable")
+
+    monkeypatch.setattr(
+        "voxdubbing.workers.db_worker.FishAudioModelCatalogClient.list_models",
+        failing_list_models,
+    )
+
+    worker = DemoPipelineWorker(
+        settings=settings,
+        audio_extractor=FFmpegAudioExtractor(settings, storage),
+        diarizer=StubDiarizer(),
+        transcriber=StubTranscriber(),
+        transcript_corrector=StubTranscriptCorrector(),
+        translator=StubTranslator(),
+        tts_provider=StubTTSProvider(),
+    )
+    processed = worker.run_job_until_idle(job_id, max_tasks=200)
+
+    assert processed > 0
+    with session_factory() as session:
+        failed_tasks = session.scalars(
+            select(Task).where(Task.job_id == job_id, Task.status == ProcessingStatus.FAILED.value)
+        ).all()
+        detail = get_job_detail(session, job_id)
+        assert detail is not None
+        assert not failed_tasks
+        assert detail.status == ProcessingStatus.DONE
+
+
+def test_schedule_job_processing_deduplicates_background_runs():
+    import voxdubbing.api.main as api_main
+
+    background_tasks = BackgroundTasks()
+    api_main._RUNNING_WORKSPACE_JOBS.clear()
+    try:
+        assert api_main._schedule_job_processing("job-auto", background_tasks=background_tasks, mode="continue") is True
+        assert len(background_tasks.tasks) == 1
+        assert api_main._schedule_job_processing("job-auto", background_tasks=background_tasks, mode="continue") is False
+        assert len(background_tasks.tasks) == 1
+    finally:
+        api_main._RUNNING_WORKSPACE_JOBS.clear()
+
+
+def test_run_job_in_background_clears_running_job_lock(monkeypatch):
+    import voxdubbing.api.main as api_main
+
+    calls: list[tuple[str, int]] = []
+
+    class StubWorker:
+        def __init__(self, *, settings=None):
+            self.settings = settings
+
+        def run_job_until_idle(self, job_id: str, *, max_tasks: int = 500) -> int:
+            calls.append((job_id, max_tasks))
+            return 3
+
+    monkeypatch.setattr(api_main, "DemoPipelineWorker", StubWorker)
+    api_main._RUNNING_WORKSPACE_JOBS.clear()
+    api_main._RUNNING_WORKSPACE_JOBS.add("job-auto")
+
+    api_main._run_job_in_background("job-auto", "continue", 25)
+
+    assert calls == [("job-auto", 25)]
+    assert "job-auto" not in api_main._RUNNING_WORKSPACE_JOBS

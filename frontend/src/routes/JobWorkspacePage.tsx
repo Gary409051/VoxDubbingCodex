@@ -5,6 +5,7 @@ import {
   applySourceVoiceToWorkspaceSpeaker,
   applySavedVoiceToWorkspaceSpeaker,
   completeCreditPackCheckout,
+  confirmWorkspaceCheckout,
   getAccountWorkspace,
   getWorkspaceDiarizationPreview,
   getWorkspaceDiarizationReview,
@@ -31,8 +32,8 @@ import {
   resetRecommendedVoiceToWorkspaceSpeaker,
   splitWorkspaceSegment,
   startCreditPackCheckout,
-  startWorkspaceCheckout,
   updateWorkspaceDiarizationReview,
+  updateWorkspaceJobSummary,
   updateWorkspaceJobSettings,
   updateWorkspaceSegmentReviewStatus,
   updateWorkspaceSegmentWorkbench,
@@ -72,6 +73,7 @@ import { buildStepFourDraft, selectStepFourSegment, type StepFourDraft } from ".
 import { buildStepThreeDraft, type StepThreeDraft } from "../lib/studioStepThree";
 import { buildStepTwoDraft, type StepTwoDraft } from "../lib/studioStepTwo";
 import { deriveStudioCurrentStep, type StudioStepId } from "../lib/studioWorkflow";
+import { getSupportedTargetLanguageOptions, normalizeTargetLanguageCode } from "../lib/targetLanguages";
 import type {
   CreditPackCheckoutView,
   CreditPackView,
@@ -111,10 +113,71 @@ function formatDisplayToken(value: string | null | undefined) {
     .replace(/\b\w/g, (match) => match.toUpperCase()) || "—";
 }
 
+function formatLanguageLabel(languageCode: string | null | undefined, locale: string, t: (key: any) => string) {
+  const raw = String(languageCode ?? "").trim();
+  if (!raw) return "—";
+  if (raw.toLowerCase() === "auto") return t("languageAutoDetect");
+  const supportedLocale = locale === "zh-Hans" ? "zh-Hans" : "en";
+  const label = getSupportedTargetLanguageOptions(supportedLocale)
+    .find((option) => option.code === normalizeTargetLanguageCode(raw))
+    ?.label;
+  return label ?? formatDisplayToken(raw);
+}
+
+function deriveCreditsStatusLabel(job: WorkspaceJobView, t: (key: any) => string) {
+  if (job.quote.credits_applied <= 0) return t("creditsStatusNotUsed");
+  if (job.unlock.payment_status === "FAILED") return t("creditsStatusReleased");
+  if (job.unlock.payment_status === "PROCESSING") return t("creditsStatusReserved");
+  if (!job.unlock.full_result_locked || job.unlock.payment_status === "PAID") return t("creditsStatusApplied");
+  return t("creditsStatusPending");
+}
+
+function deriveAmountDueStatusLabel(job: WorkspaceJobView, t: (key: any) => string) {
+  if (job.quote.amount_due <= 0) return t("amountDueStatusNotRequired");
+  if (!job.unlock.full_result_locked || job.unlock.payment_status === "PAID") return t("amountDueStatusPaid");
+  if (job.unlock.payment_status === "FAILED") return t("amountDueStatusFailed");
+  if (job.unlock.payment_status === "PROCESSING") return t("amountDueStatusProcessing");
+  return t("amountDueStatusPending");
+}
+
 function checklistState(done: boolean, current: boolean) {
   if (done) return "complete";
   if (current) return "current";
   return "pending";
+}
+
+function deriveCheckoutSettlementMode(totalCharge: number, creditsApplied: number) {
+  if (totalCharge <= 0 || creditsApplied >= totalCharge) return "wallet_only";
+  if (creditsApplied > 0) return "wallet_plus_stripe";
+  return "stripe_only";
+}
+
+const AUTOMATION_PIPELINE_STAGES = [
+  "AUDIO_EXTRACT",
+  "SPEECH_ANALYZE",
+  "DIARIZE",
+  "SPEAKER_REFINE",
+  "SEGMENT_OPTIMIZE",
+  "CANONICAL_RECONCILE",
+  "ASR",
+  "EXPRESSION_ANALYZE",
+  "TRANSCRIPT_CORRECT",
+  "TRANSLATE",
+  "VOICE_ONBOARD",
+  "TTS",
+  "ALIGN",
+  "MIX",
+  "RENDER",
+] as const;
+
+function automationProgressPercent(job: WorkspaceJobView) {
+  const completed = new Set((job.progress.completed_stages ?? []).map((stage) => String(stage).toUpperCase()));
+  const totalStages = AUTOMATION_PIPELINE_STAGES.length;
+  if (job.preview.status === "READY" || job.status === "DONE") return 100;
+  const currentStage = String(job.progress.current_stage ?? "").toUpperCase();
+  const currentStageWeight = currentStage && AUTOMATION_PIPELINE_STAGES.includes(currentStage as (typeof AUTOMATION_PIPELINE_STAGES)[number]) ? 0.5 : 0;
+  const rawPercent = ((completed.size + currentStageWeight) / totalStages) * 100;
+  return Math.max(0, Math.min(99, Math.round(rawPercent)));
 }
 
 function savedVoiceSourceLabel(sourceType: string, t: (key: any) => string) {
@@ -381,6 +444,9 @@ export function JobWorkspacePage() {
   const [walletMessage, setWalletMessage] = useState<string | null>(null);
   const [speakerVoiceMessage, setSpeakerVoiceMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [jobAliasDraft, setJobAliasDraft] = useState("");
+  const [jobAliasEditing, setJobAliasEditing] = useState(false);
+  const [jobAliasSaving, setJobAliasSaving] = useState(false);
   const [scriptReviewFilter, setScriptReviewFilter] = useState<"all" | "approved" | "needs_work" | "unreviewed">("all");
   const [splitBoundaryInput, setSplitBoundaryInput] = useState("");
   const [speakerVoiceSelections, setSpeakerVoiceSelections] = useState<Record<string, string>>({});
@@ -398,6 +464,7 @@ export function JobWorkspacePage() {
   const mediaChunksRef = useRef<Blob[]>([]);
   const accessToken = searchParams.get("access_token");
   const activeTab = searchParams.get("tab") ?? "overview";
+  const isLegacyAutomationTab = activeTab === "overview" || activeTab === "preview";
   const workflowStudioStep = job?.mode === "studio" ? deriveStudioCurrentStep(job) : null;
   const shouldHoldCheckpointStep =
     checkpointTransition
@@ -451,6 +518,15 @@ export function JobWorkspacePage() {
       setReviewStepOverride(null);
     }
   }, [reviewStepOverride, workflowStudioStep]);
+
+  useEffect(() => {
+    if (!job || job.mode === "studio" || isLegacyAutomationTab) {
+      return;
+    }
+    const next = new URLSearchParams(searchParams);
+    next.set("tab", "preview");
+    setSearchParams(next, { replace: true });
+  }, [isLegacyAutomationTab, job, searchParams, setSearchParams]);
 
   useEffect(() => {
     if (
@@ -571,6 +647,13 @@ export function JobWorkspacePage() {
       setSearchParams(next, { replace: true });
     }
   }, [checkoutPending, job, searchParams, setSearchParams, t]);
+
+  useEffect(() => {
+    if (jobAliasEditing) {
+      return;
+    }
+    setJobAliasDraft(job?.job_alias ?? "");
+  }, [job?.job_alias, jobAliasEditing]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1674,18 +1757,41 @@ export function JobWorkspacePage() {
     }
   }
 
-  async function handleStartCheckout() {
+  async function handleSaveJobAlias() {
+    if (!job) return;
+    setJobAliasSaving(true);
+    try {
+      const updated = await updateWorkspaceJobSummary(jobId, { job_alias: jobAliasDraft }, accessToken);
+      setJob(updated);
+      setJobAliasDraft(updated.job_alias ?? "");
+      setJobAliasEditing(false);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : "Failed to save job alias.");
+    } finally {
+      setJobAliasSaving(false);
+    }
+  }
+
+  async function handleConfirmCheckout() {
     setCheckoutPending(true);
     setCheckoutMessage(null);
     try {
-      const result = await startWorkspaceCheckout(jobId, accessToken);
+      const result = await confirmWorkspaceCheckout(jobId, { use_credits: true }, accessToken);
       setCheckoutMessage(result.message || t("checkoutAwaiting"));
       setCheckoutReference(result.checkout_reference);
       setCheckoutUrl(result.checkout_url);
-      const refreshedJob = await getWorkspaceJob(jobId, accessToken);
+      if (result.checkout_url) {
+        window.location.assign(result.checkout_url);
+        return;
+      }
+      const [refreshedJob, refreshedDetail] = await Promise.all([
+        getWorkspaceJob(jobId, accessToken),
+        getWorkspaceJobDetail(jobId, accessToken),
+      ]);
       setJob(refreshedJob);
+      setDetail(refreshedDetail);
     } catch (checkoutError) {
-      setError(checkoutError instanceof Error ? checkoutError.message : "Failed to start checkout.");
+      setError(checkoutError instanceof Error ? checkoutError.message : "Failed to confirm checkout.");
     } finally {
       setCheckoutPending(false);
     }
@@ -2071,8 +2177,22 @@ export function JobWorkspacePage() {
   const paymentSettled = job?.unlock.payment_status === "PAID";
   const fullResultUnlocked = job ? !job.unlock.full_result_locked : false;
   const finalVideoAsset = detail?.assets.find((asset) => asset.kind === "FINAL_VIDEO") ?? null;
-  const mixedAudioAsset = detail?.assets.find((asset) => asset.kind === "MIXED_AUDIO") ?? null;
-  const exportReady = Boolean(finalVideoAsset || mixedAudioAsset);
+  const exportReady = Boolean(finalVideoAsset);
+  const checkoutSettlementMode = job ? deriveCheckoutSettlementMode(job.quote.total_charge, job.quote.credits_applied) : "stripe_only";
+  const checkoutActionLabel =
+    checkoutSettlementMode === "wallet_only"
+      ? t("confirmAndUnlock")
+      : checkoutSettlementMode === "wallet_plus_stripe"
+        ? t("confirmAndPayRemainder")
+        : t("payAndUnlock");
+  const jobAliasDisplay = job?.job_alias?.trim() ? job.job_alias.trim() : job ? `${t("jobAliasFallbackPrefix")} ${job.job_id.slice(0, 8)}` : "—";
+  const createdAtLabel = job ? new Date(job.created_at).toLocaleString() : "—";
+  const sourceLanguageLabel = job ? formatLanguageLabel(job.source_language, job.ui_locale, t) : "—";
+  const targetLanguageLabel = job ? formatLanguageLabel(job.target_language, job.ui_locale, t) : "—";
+  const originalVideoDurationLabel =
+    job?.original_video_duration_seconds != null ? formatDuration(job.original_video_duration_seconds) : "—";
+  const creditsStatusLabel = job ? deriveCreditsStatusLabel(job, t) : "—";
+  const amountDueStatusLabel = job ? deriveAmountDueStatusLabel(job, t) : "—";
   const completionChecklist = [
     {
       key: "preview",
@@ -2296,6 +2416,7 @@ export function JobWorkspacePage() {
   }
 
   const showStudioShell = job.mode === "studio";
+  const automationProgress = !showStudioShell ? automationProgressPercent(job) : null;
   const studioUnlockFocus =
     showStudioShell
     && activeTab === "preview"
@@ -2713,14 +2834,42 @@ export function JobWorkspacePage() {
   const workspaceTabs = (
     <div className="workspace-tabs">
       <button className={`tab ${activeTab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>{t("workspaceOverview")}</button>
-      <button className={`tab ${activeTab === "speakers" ? "active" : ""}`} onClick={() => setTab("speakers")}>{t("workspaceSpeakers")}</button>
-      <button className={`tab ${activeTab === "script" ? "active" : ""}`} onClick={() => setTab("script")}>{t("workspaceScript")}</button>
-      {showWorkbenchTab ? (
-        <button className={`tab ${activeTab === "workbench" ? "active" : ""}`} onClick={() => setTab("workbench")}>{t("workspaceWorkbench")}</button>
+      {showStudioShell ? (
+        <>
+          <button className={`tab ${activeTab === "speakers" ? "active" : ""}`} onClick={() => setTab("speakers")}>{t("workspaceSpeakers")}</button>
+          <button className={`tab ${activeTab === "script" ? "active" : ""}`} onClick={() => setTab("script")}>{t("workspaceScript")}</button>
+          {showWorkbenchTab ? (
+            <button className={`tab ${activeTab === "workbench" ? "active" : ""}`} onClick={() => setTab("workbench")}>{t("workspaceWorkbench")}</button>
+          ) : null}
+        </>
       ) : null}
       <button className={`tab ${activeTab === "preview" ? "active" : ""}`} onClick={() => setTab("preview")}>{t("workspacePreview")}</button>
     </div>
   );
+  const automationIsProcessing = !showStudioShell
+    && (String(job.progress.current_status ?? "").toUpperCase() === "PROCESSING" || job.status === "PROCESSING");
+  const automationProgressPanel = !showStudioShell ? (
+    <div className="automation-progress-panel">
+      <div className="summary-row">
+        <span>{t("pipelineProgressLabel")}</span>
+        <strong>{automationProgress}%</strong>
+      </div>
+      <div className={`automation-progress-track${automationIsProcessing ? " processing" : ""}`}>
+        <progress
+          className={`automation-progress-bar${automationIsProcessing ? " processing" : ""}`}
+          aria-label={t("pipelineProgressLabel")}
+          max={100}
+          value={automationProgress ?? 0}
+        />
+      </div>
+      <div className="automation-progress-meta">
+        <p className="muted">{job.progress.current_action ?? t("automationProgressWaiting")}</p>
+        {automationIsProcessing ? (
+          <span className="automation-live-pill">{t("automationProgressActive")}</span>
+        ) : null}
+      </div>
+    </div>
+  ) : null;
 
   const workspaceBody = (
     <section className="workspace-shell stack">
@@ -2760,6 +2909,7 @@ export function JobWorkspacePage() {
             </div>
             {workspaceTabs}
           </div>
+          {automationProgressPanel}
         </div>
       )}
 
@@ -3083,7 +3233,7 @@ export function JobWorkspacePage() {
                   <span>{t("quoteAmountDue")}</span>
                   <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
                 </div>
-                {reviewCounts ? (
+                {showStudioShell && reviewCounts ? (
                   <>
                     <h3>{t("reviewSummary")}</h3>
                     <div className="summary-row">
@@ -3101,22 +3251,6 @@ export function JobWorkspacePage() {
                     <div className="summary-row">
                       <span>{t("reviewUnreviewed")}</span>
                       <strong>{reviewCounts.unreviewed}</strong>
-                    </div>
-                    <div className="checklist-panel">
-                      <strong>{t("completionChecklist")}</strong>
-                      <div className="checklist-list">
-                        {completionChecklist.map((item) => (
-                          <div className={`checklist-item ${item.state}`} key={item.key}>
-                            <span className="checklist-icon" aria-hidden="true">
-                              {item.state === "complete" ? "✓" : item.state === "current" ? "•" : "○"}
-                            </span>
-                            <div className="checklist-copy">
-                              <strong>{item.title}</strong>
-                              <p className="muted">{item.detail}</p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
                     </div>
                     <div className="button-row wrap">
                       <button
@@ -4160,22 +4294,24 @@ export function JobWorkspacePage() {
                   <p className="muted">{t("workspacePreviewBody")}</p>
                 </div>
               </div>
-              <div className="checklist-panel">
-                <strong>{t("completionChecklist")}</strong>
-                <div className="checklist-list">
-                  {completionChecklist.map((item) => (
-                    <div className={`checklist-item ${item.state}`} key={item.key}>
-                      <span className="checklist-icon" aria-hidden="true">
-                        {item.state === "complete" ? "✓" : item.state === "current" ? "•" : "○"}
-                      </span>
-                      <div className="checklist-copy">
-                        <strong>{item.title}</strong>
-                        <p className="muted">{item.detail}</p>
+              {showStudioShell ? (
+                <div className="checklist-panel">
+                  <strong>{t("completionChecklist")}</strong>
+                  <div className="checklist-list">
+                    {completionChecklist.map((item) => (
+                      <div className={`checklist-item ${item.state}`} key={item.key}>
+                        <span className="checklist-icon" aria-hidden="true">
+                          {item.state === "complete" ? "✓" : item.state === "current" ? "•" : "○"}
+                        </span>
+                        <div className="checklist-copy">
+                          <strong>{item.title}</strong>
+                          <p className="muted">{item.detail}</p>
+                        </div>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : null}
               <div className="summary-row">
                 <span>{t("previewStatusLabel")}</span>
                 <strong>{job.preview.status}</strong>
@@ -4192,19 +4328,13 @@ export function JobWorkspacePage() {
                 <span>{t("quoteAmountDue")}</span>
                 <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
               </div>
-              {checkoutReference ? (
-                <div className="summary-row">
-                  <span>{t("checkoutReference")}</span>
-                  <strong>{checkoutReference}</strong>
-                </div>
-              ) : null}
               {!previewReady ? (
                 <div className="callout info">
                   <strong>{t("nextBestAction")}</strong>
                   <p className="muted">{t("previewFirstHint")}</p>
                 </div>
               ) : null}
-              {previewReady && !reviewComplete ? (
+              {showStudioShell && previewReady && !reviewComplete ? (
                 <div className="callout warning">
                   <strong>{t("nextBestAction")}</strong>
                   <p className="muted">{t("reviewBeforeUnlockHint")}</p>
@@ -4254,48 +4384,51 @@ export function JobWorkspacePage() {
                       <strong>{expiryLabel}</strong>
                     </div>
                   ) : null}
-                  <div className="button-row wrap">
-                    {finalVideoAsset ? (
-                      <>
-                        <a className="button primary" href={finalVideoAsset.uri} target="_blank" rel="noreferrer">
-                          {t("openFinalVideo")}
-                        </a>
-                        <a className="button secondary" href={finalVideoAsset.uri} download>
-                          {t("downloadFinalVideo")}
-                        </a>
-                      </>
-                    ) : null}
-                    {mixedAudioAsset ? (
-                      <>
-                        <a className="button secondary" href={mixedAudioAsset.uri} target="_blank" rel="noreferrer">
-                          {t("openMixedAudio")}
-                        </a>
-                        <a className="button secondary" href={mixedAudioAsset.uri} download>
-                          {t("downloadMixedAudio")}
-                        </a>
-                      </>
-                    ) : null}
-                  </div>
+                  {finalVideoAsset ? (
+                    <div className="button-row wrap">
+                      <a className="button primary" href={finalVideoAsset.uri} download>
+                        {t("downloadFinalVideo")}
+                      </a>
+                    </div>
+                  ) : null}
                   {checkoutMessage ? <span className="success-text">{checkoutMessage}</span> : null}
                 </div>
               ) : (
                 <div className="stack">
                   <p className="muted">{t("paymentLockedHint")}</p>
-                  <div className="button-row wrap">
+                  <div className="payment-breakdown-card">
+                    <div className="summary-row">
+                      <span>{t("quoteTotalCharge")}</span>
+                      <strong>{formatMoney(job.quote.total_charge, job.quote.currency, job.ui_locale)}</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span>{t("quoteCreditsApplied")}</span>
+                      <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
+                    </div>
+                    <div className="summary-row">
+                      <span>{t("quoteAmountDue")}</span>
+                      <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
+                    </div>
+                  </div>
+                  <div className="payment-action-row">
+                    <div className="payment-action-copy">
+                      <span className="muted">
+                        {checkoutSettlementMode === "wallet_plus_stripe" ? t("quoteAmountDue") : t("quoteTotalCharge")}
+                      </span>
+                      <strong>
+                        {formatMoney(
+                          checkoutSettlementMode === "wallet_plus_stripe" ? job.quote.amount_due : job.quote.total_charge,
+                          job.quote.currency,
+                          job.ui_locale,
+                        )}
+                      </strong>
+                    </div>
                     <button
                       className="button primary"
-                      onClick={() => void handleStartCheckout()}
+                      onClick={() => void handleConfirmCheckout()}
                       disabled={checkoutPending || !previewReady}
                     >
-                      {checkoutPending ? "Working..." : t("startCheckout")}
-                    </button>
-                    {checkoutUrl ? (
-                      <a className="button secondary" href={checkoutUrl} target="_blank" rel="noreferrer">
-                        {t("openCheckout")}
-                      </a>
-                    ) : null}
-                    <button className="button secondary" onClick={() => void handleCompleteCheckout()} disabled={checkoutPending || job.unlock.payment_status !== "PROCESSING"}>
-                      {checkoutPending ? "Working..." : t("confirmPayment")}
+                      {checkoutPending ? t("working") : checkoutActionLabel}
                     </button>
                   </div>
                   {checkoutMessage ? <span className="success-text">{checkoutMessage}</span> : null}
@@ -4319,10 +4452,12 @@ export function JobWorkspacePage() {
           <div className="checklist-panel">
             <strong>{t("shipStatus")}</strong>
             <div className="status-grid">
-              <div className="status-card">
-                <span className="muted">{t("reviewRemainingShort")}</span>
-                <strong>{remainingReviewItems}</strong>
-              </div>
+              {showStudioShell ? (
+                <div className="status-card">
+                  <span className="muted">{t("reviewRemainingShort")}</span>
+                  <strong>{remainingReviewItems}</strong>
+                </div>
+              ) : null}
               <div className="status-card">
                 <span className="muted">{t("previewReadyShort")}</span>
                 <strong>{previewReady ? t("stateReady") : t("stateWaiting")}</strong>
@@ -4334,57 +4469,126 @@ export function JobWorkspacePage() {
             </div>
             {!fullResultUnlocked ? (
               <div className="button-row wrap">
-                <button className="button secondary" onClick={resumeReview} disabled={remainingReviewItems === 0}>
-                  {t("resumeReview")}
-                </button>
+                {showStudioShell ? (
+                  <button className="button secondary" onClick={resumeReview} disabled={remainingReviewItems === 0}>
+                    {t("resumeReview")}
+                  </button>
+                ) : null}
                 <button className="button secondary" onClick={() => setTab("preview")}>
                   {t("workspacePreview")}
                 </button>
               </div>
             ) : finalVideoAsset ? (
               <div className="button-row wrap">
-                <a className="button secondary" href={finalVideoAsset.uri} target="_blank" rel="noreferrer">
-                  {t("openFinalVideo")}
-                </a>
                 <a className="button secondary" href={finalVideoAsset.uri} download>
                   {t("downloadFinalVideo")}
                 </a>
               </div>
             ) : null}
           </div>
-          {job.account_key ? (
-            <div className="summary-row">
-              <span>{t("accountKeyLabel")}</span>
-              <strong>{job.account_key}</strong>
+          <div className="summary-section">
+            <div className="summary-section-title">{t("jobIdentitySectionTitle")}</div>
+            <div className="summary-row summary-row-start">
+              <span>{t("jobAliasLabel")}</span>
+              {jobAliasEditing ? (
+                <div className="summary-alias-editor">
+                  <input
+                    className="input"
+                    aria-label={t("jobAliasLabel")}
+                    value={jobAliasDraft}
+                    onChange={(event) => setJobAliasDraft(event.target.value)}
+                    disabled={jobAliasSaving}
+                  />
+                  <div className="summary-inline-actions">
+                    <button className="button secondary" onClick={() => void handleSaveJobAlias()} disabled={jobAliasSaving}>
+                      {jobAliasSaving ? t("working") : t("saveAlias")}
+                    </button>
+                    <button
+                      className="button ghost"
+                      onClick={() => {
+                        setJobAliasDraft(job?.job_alias ?? "");
+                        setJobAliasEditing(false);
+                      }}
+                      disabled={jobAliasSaving}
+                    >
+                      {t("cancelAlias")}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="summary-value-stack summary-value-stack-end">
+                  <strong>{jobAliasDisplay}</strong>
+                  <button className="button ghost summary-inline-button" onClick={() => setJobAliasEditing(true)}>
+                    {t("editAlias")}
+                  </button>
+                </div>
+              )}
             </div>
-          ) : null}
-          <div className="summary-row">
-            <span>{t("uploadMode")}</span>
-            <strong>{formatDisplayToken(job.mode)}</strong>
+            {job.account_key ? (
+              <div className="summary-row">
+                <span>{t("accountKeyLabel")}</span>
+                <strong>{job.account_key}</strong>
+              </div>
+            ) : null}
           </div>
-          <div className="summary-row">
-            <span>{t("jobStatusLabel")}</span>
-            <strong>{formatDisplayToken(job.status)}</strong>
+          <div className="summary-section">
+            <div className="summary-section-title">{t("jobLifecycleSectionTitle")}</div>
+            <div className="summary-row">
+              <span>{t("jobStatusLabel")}</span>
+              <strong>{formatDisplayToken(job.status)}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t("jobCreatedAt")}</span>
+              <strong>{createdAtLabel}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t("uploadMode")}</span>
+              <strong>{formatDisplayToken(job.mode)}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t("workspaceExpires")}</span>
+              <strong>{expiryLabel}</strong>
+            </div>
           </div>
-          <div className="summary-row">
-            <span>{t("workspaceExpires")}</span>
-            <strong>{expiryLabel}</strong>
+          <div className="summary-section">
+            <div className="summary-section-title">{t("jobLanguageDurationSectionTitle")}</div>
+            <div className="summary-row">
+              <span>{t("sourceLanguageLabel")}</span>
+              <strong>{sourceLanguageLabel}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t("targetLanguageLabel")}</span>
+              <strong>{targetLanguageLabel}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t("originalVideoDurationLabel")}</span>
+              <strong>{originalVideoDurationLabel}</strong>
+            </div>
+            <div className="summary-row">
+              <span>{t("dubbedVoiceDurationLabel")}</span>
+              <strong>{formatDuration(job.quote.dubbed_duration_seconds)}</strong>
+            </div>
           </div>
-          <div className="summary-row">
-            <span>{t("segmentCount")}</span>
-            <strong>{job.segment_count}</strong>
-          </div>
-          <div className="summary-row">
-            <span>{t("quoteDubbedDuration")}</span>
-            <strong>{formatDuration(job.quote.dubbed_duration_seconds)}</strong>
-          </div>
-          <div className="summary-row">
-            <span>{t("quoteAvailableCredits")}</span>
-            <strong>{formatMoney(job.quote.available_credits, job.quote.currency, job.ui_locale)}</strong>
-          </div>
-          <div className="summary-row">
-            <span>{t("quoteAmountDue")}</span>
-            <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
+          <div className="summary-section">
+            <div className="summary-section-title">{t("jobBillingSectionTitle")}</div>
+            <div className="summary-row">
+              <span>{t("quoteTotalCharge")}</span>
+              <strong>{formatMoney(job.quote.total_charge, job.quote.currency, job.ui_locale)}</strong>
+            </div>
+            <div className="summary-row summary-row-start">
+              <span>{t("quoteCreditsApplied")}</span>
+              <div className="summary-value-stack summary-value-stack-end">
+                <strong>{formatMoney(job.quote.credits_applied, job.quote.currency, job.ui_locale)}</strong>
+                <span className="muted">{creditsStatusLabel}</span>
+              </div>
+            </div>
+            <div className="summary-row summary-row-start">
+              <span>{t("quoteAmountDue")}</span>
+              <div className="summary-value-stack summary-value-stack-end">
+                <strong>{formatMoney(job.quote.amount_due, job.quote.currency, job.ui_locale)}</strong>
+                <span className="muted">{amountDueStatusLabel}</span>
+              </div>
+            </div>
           </div>
           {job.account_key ? (
             <>

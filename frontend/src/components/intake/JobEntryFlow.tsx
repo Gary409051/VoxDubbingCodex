@@ -1,8 +1,9 @@
-import { FormEvent, useEffect, useId, useMemo, useState } from "react";
+import { DragEvent, FormEvent, useEffect, useId, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { createWorkspaceJob } from "../../api/client";
 import { useI18n } from "../../i18n/I18nProvider";
+import { getSupportedTargetLanguageOptions, normalizeTargetLanguageCode } from "../../lib/targetLanguages";
 import type { JobMode } from "../../types";
 import { ModeChoicePanel } from "./ModeChoicePanel";
 
@@ -23,17 +24,19 @@ export function JobEntryFlow({
   const navigate = useNavigate();
   const fileInputId = useId();
   const targetLanguageId = useId();
-  const [targetLanguage, setTargetLanguage] = useState(defaultTargetLanguage);
+  const [targetLanguage, setTargetLanguage] = useState(() => normalizeTargetLanguageCode(defaultTargetLanguage));
   const [mode, setMode] = useState<JobMode>(defaultMode);
   const [file, setFile] = useState<File | null>(null);
+  const [dragActive, setDragActive] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [targetLanguageTouched, setTargetLanguageTouched] = useState(false);
   const [modeTouched, setModeTouched] = useState(false);
+  const targetLanguageOptions = useMemo(() => getSupportedTargetLanguageOptions(locale), [locale]);
 
   useEffect(() => {
     if (!targetLanguageTouched) {
-      setTargetLanguage(defaultTargetLanguage);
+      setTargetLanguage(normalizeTargetLanguageCode(defaultTargetLanguage));
     }
   }, [defaultTargetLanguage, targetLanguageTouched]);
 
@@ -48,6 +51,36 @@ export function JobEntryFlow({
     () => (mode === "studio" ? t("entryStartStudio") : t("entryStartAutomation")),
     [mode, t],
   );
+
+  function setSelectedFile(nextFile: File | null) {
+    setFile(nextFile);
+    setError(null);
+  }
+
+  function handleDropzoneDragOver(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.types.includes("Files")) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    setDragActive(true);
+  }
+
+  function handleDropzoneDragLeave(event: DragEvent<HTMLDivElement>) {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) {
+      return;
+    }
+    setDragActive(false);
+  }
+
+  function handleDropzoneDrop(event: DragEvent<HTMLDivElement>) {
+    if (!event.dataTransfer.files.length) {
+      return;
+    }
+    event.preventDefault();
+    setDragActive(false);
+    setSelectedFile(event.dataTransfer.files[0] ?? null);
+  }
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -70,7 +103,14 @@ export function JobEntryFlow({
         accountKey,
         file,
       });
-      const search = job.access_token ? `?access_token=${encodeURIComponent(job.access_token)}` : "";
+      const nextParams = new URLSearchParams();
+      if (job.access_token) {
+        nextParams.set("access_token", job.access_token);
+      }
+      if (mode === "instant") {
+        nextParams.set("tab", "preview");
+      }
+      const search = nextParams.toString() ? `?${nextParams.toString()}` : "";
       navigate(`/jobs/${job.job_id}${search}`);
     } catch (submissionError) {
       setError(
@@ -85,7 +125,12 @@ export function JobEntryFlow({
 
   return (
     <form className={`panel stack intake-form ${compact ? "compact" : ""}`.trim()} onSubmit={handleSubmit}>
-      <div className="upload-dropzone">
+      <div
+        className={`upload-dropzone ${dragActive ? "drag-active" : ""}`.trim()}
+        onDragOver={handleDropzoneDragOver}
+        onDragLeave={handleDropzoneDragLeave}
+        onDrop={handleDropzoneDrop}
+      >
         <div className="upload-dropzone-copy">
           <label htmlFor={fileInputId}>
             <strong>{t("entryChooseSourceVideo")}</strong>
@@ -97,8 +142,7 @@ export function JobEntryFlow({
           type="file"
           accept="video/*"
           onChange={(event) => {
-            setFile(event.target.files?.[0] ?? null);
-            setError(null);
+            setSelectedFile(event.target.files?.[0] ?? null);
           }}
         />
       </div>
@@ -112,7 +156,7 @@ export function JobEntryFlow({
 
       <label className="stack" htmlFor={targetLanguageId}>
         <span>{t("uploadTargetLanguage")}</span>
-        <input
+        <select
           id={targetLanguageId}
           value={targetLanguage}
           onChange={(event) => {
@@ -120,7 +164,16 @@ export function JobEntryFlow({
             setTargetLanguage(event.target.value);
             setError(null);
           }}
-        />
+        >
+          <option value="" disabled>
+            {t("entrySelectTargetLanguage")}
+          </option>
+          {targetLanguageOptions.map((language) => (
+            <option key={language.code} value={language.code}>
+              {language.label}
+            </option>
+          ))}
+        </select>
       </label>
 
       {canChooseMode ? (

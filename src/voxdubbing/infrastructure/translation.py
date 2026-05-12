@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import html
 import json
 from dataclasses import dataclass
 import re
 from typing import Any
-from urllib import error, request
+from urllib import error, parse, request
 
 from voxdubbing.infrastructure.canonical import CanonicalJobUnderstanding
 from voxdubbing.infrastructure.minimaxi import MiniMaxiChatClient, parse_json_object_from_text
@@ -639,15 +640,124 @@ class MiniMaxiTranslator(TranslationProvider):
         )
 
 
+class GoogleCloudTranslator(TranslationProvider):
+    def __init__(self, settings: Settings):
+        api_key = settings.google_cloud_translate_api_key
+        if not api_key:
+            raise RuntimeError(
+                "Google Cloud translation is configured, but no API key was found. "
+                "Set `VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_KEY` or `GOOGLE_CLOUD_TRANSLATE_API_KEY`."
+            )
+        self._settings = settings
+        self._api_key = api_key
+        self._model_name = "google-cloud-translate-basic-v2"
+
+    def translate(
+        self,
+        *,
+        source_text: str,
+        source_language: str,
+        target_language: str,
+        segment_duration_seconds: float,
+        source_words: list[dict[str, Any]] | None = None,
+        expression_features: dict[str, Any] | None = None,
+        context_package: dict[str, Any] | None = None,
+    ) -> TranslationResult:
+        pause_guidance = _build_translation_guidance(
+            pause_aware=self._settings.translation_pause_aware,
+            pause_boundary_ms=self._settings.translation_pause_boundary_ms,
+            max_phrase_words=self._settings.translation_max_phrase_words,
+            source_words=source_words or [],
+            expression_features=expression_features or {},
+            segment_duration_seconds=segment_duration_seconds,
+        )
+        if not source_text.strip():
+            return TranslationResult(
+                translated_text="",
+                notes={
+                    "provider": "google_cloud",
+                    "skip_reason": "empty_source_text",
+                    "source_language": source_language,
+                    "target_language": target_language,
+                    "segment_duration_seconds": segment_duration_seconds,
+                    "context_used": bool(context_package),
+                    **pause_guidance,
+                },
+                model_name=self._model_name,
+            )
+
+        payload: dict[str, Any] = {
+            "q": [source_text],
+            "target": target_language,
+            "format": "text",
+        }
+        normalized_source_language = source_language.strip()
+        if normalized_source_language and normalized_source_language.lower() != "auto":
+            payload["source"] = normalized_source_language
+
+        endpoint = (
+            f"{self._settings.google_cloud_translate_api_base_url.rstrip('/')}/language/translate/v2?"
+            f"{parse.urlencode({'key': self._api_key})}"
+        )
+        req = request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with request.urlopen(req, timeout=self._settings.translation_timeout_seconds) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            raise RuntimeError(f"Google Cloud translation request failed: HTTP {exc.code} {detail}") from exc
+        except error.URLError as exc:
+            raise RuntimeError(f"Google Cloud translation request failed: {exc.reason}") from exc
+
+        translated_items = list(body.get("data", {}).get("translations", []))
+        if not translated_items:
+            raise RuntimeError(f"Google Cloud translation response did not contain translations: {body}")
+        translated_text = _normalize_translated_text(
+            html.unescape(str(translated_items[0].get("translatedText", "")).strip())
+        )
+        if not translated_text and source_text.strip():
+            raise RuntimeError(f"Google Cloud translation response omitted translatedText: {body}")
+        return TranslationResult(
+            translated_text=translated_text,
+            notes={
+                "provider": "google_cloud",
+                "timing_strategy": "provider-direct",
+                "pause_strategy": "preserve-source-punctuation",
+                "punctuation_notes": (
+                    "Google Cloud returns plain translated text. Downstream timing and pause shaping continue to "
+                    "follow the source cadence."
+                ),
+                "phrase_count_hint": pause_guidance["phrase_count_hint"],
+                "notes": "",
+                "source_language": source_language,
+                "target_language": target_language,
+                "segment_duration_seconds": segment_duration_seconds,
+                "context_used": bool(context_package),
+                "context_summary": _context_summary_notes(context_package),
+                **pause_guidance,
+            },
+            model_name=self._model_name,
+        )
+
+
 def build_translator(settings: Settings) -> TranslationProvider:
     provider = settings.translation_provider
     if provider == "stub":
         return StubTranslator()
+    if provider == "google_cloud":
+        return GoogleCloudTranslator(settings)
     if provider == "minimaxi":
         return MiniMaxiTranslator(settings)
     if provider == "openai":
         return OpenAIResponsesTranslator(settings)
     if provider == "auto":
+        if settings.google_cloud_translate_api_key:
+            return GoogleCloudTranslator(settings)
         if settings.minimaxi_api_key:
             return MiniMaxiTranslator(settings)
         if settings.openai_api_key:

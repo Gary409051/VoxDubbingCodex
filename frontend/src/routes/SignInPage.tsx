@@ -1,16 +1,19 @@
 import { FormEvent, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { getAccountWorkspace } from "../api/client";
 import { setStoredAccountKey } from "../lib/accountSession";
 import { useI18n } from "../i18n/I18nProvider";
+import { readSafeReturnTo } from "../lib/returnTo";
 
 export function SignInPage() {
   const { t } = useI18n();
+  const location = useLocation();
   const navigate = useNavigate();
   const [accountKey, setAccountKey] = useState("");
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const returnTo = readSafeReturnTo(location.search);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -24,7 +27,7 @@ export function SignInPage() {
     try {
       const account = await getAccountWorkspace(normalized);
       setStoredAccountKey(account.profile.account_key);
-      navigate(`/accounts/${encodeURIComponent(account.profile.account_key)}`);
+      navigate(returnTo ?? `/accounts/${encodeURIComponent(account.profile.account_key)}`);
     } catch (signInError) {
       setError(signInError instanceof Error ? signInError.message : t("signInFailed"));
     } finally {
@@ -50,6 +53,11 @@ export function SignInPage() {
           <button className="button primary" type="submit" disabled={pending}>
             {pending ? t("working") : t("navSignIn")}
           </button>
+          {returnTo ? (
+            <Link className="button secondary" to={returnTo}>
+              {t("backToCurrentJob")}
+            </Link>
+          ) : null}
           <Link className="button secondary" to="/jobs/new">
             {t("continueAnonymous")}
           </Link>

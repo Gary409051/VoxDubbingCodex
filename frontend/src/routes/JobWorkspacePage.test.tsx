@@ -10,6 +10,7 @@ const {
   applySourceVoiceToWorkspaceSpeakerMock,
   applyWorkspaceSegmentToFinalMixMock,
   completeCreditPackCheckoutMock,
+  confirmWorkspaceCheckoutMock,
   completeWorkspaceCheckoutMock,
   getAccountWorkspaceMock,
   getCreditWalletMock,
@@ -37,6 +38,7 @@ const {
   saveWorkspaceTranslationReviewMock,
   saveWorkspaceVoiceReviewMock,
   updateWorkspaceDiarizationReviewMock,
+  updateWorkspaceJobSummaryMock,
   updateWorkspaceJobSettingsMock,
   updateWorkspaceSegmentReviewStatusMock,
   updateWorkspaceSegmentWorkbenchMock,
@@ -46,6 +48,7 @@ const {
   applySourceVoiceToWorkspaceSpeakerMock: vi.fn(),
   applyWorkspaceSegmentToFinalMixMock: vi.fn(),
   completeCreditPackCheckoutMock: vi.fn(),
+  confirmWorkspaceCheckoutMock: vi.fn(),
   completeWorkspaceCheckoutMock: vi.fn(),
   getAccountWorkspaceMock: vi.fn(),
   getCreditWalletMock: vi.fn(),
@@ -73,6 +76,7 @@ const {
   saveWorkspaceTranslationReviewMock: vi.fn(),
   saveWorkspaceVoiceReviewMock: vi.fn(),
   updateWorkspaceDiarizationReviewMock: vi.fn(),
+  updateWorkspaceJobSummaryMock: vi.fn(),
   updateWorkspaceJobSettingsMock: vi.fn(),
   updateWorkspaceSegmentReviewStatusMock: vi.fn(),
   updateWorkspaceSegmentWorkbenchMock: vi.fn(),
@@ -84,6 +88,7 @@ vi.mock("../api/client", () => ({
   applySourceVoiceToWorkspaceSpeaker: applySourceVoiceToWorkspaceSpeakerMock,
   applyWorkspaceSegmentToFinalMix: applyWorkspaceSegmentToFinalMixMock,
   completeCreditPackCheckout: completeCreditPackCheckoutMock,
+  confirmWorkspaceCheckout: confirmWorkspaceCheckoutMock,
   completeWorkspaceCheckout: completeWorkspaceCheckoutMock,
   getAccountWorkspace: getAccountWorkspaceMock,
   getCreditWallet: getCreditWalletMock,
@@ -111,6 +116,7 @@ vi.mock("../api/client", () => ({
   saveWorkspaceTranslationReview: saveWorkspaceTranslationReviewMock,
   saveWorkspaceVoiceReview: saveWorkspaceVoiceReviewMock,
   updateWorkspaceDiarizationReview: updateWorkspaceDiarizationReviewMock,
+  updateWorkspaceJobSummary: updateWorkspaceJobSummaryMock,
   updateWorkspaceJobSettings: updateWorkspaceJobSettingsMock,
   updateWorkspaceSegmentReviewStatus: updateWorkspaceSegmentReviewStatusMock,
   updateWorkspaceSegmentWorkbench: updateWorkspaceSegmentWorkbenchMock,
@@ -120,6 +126,7 @@ vi.mock("../api/client", () => ({
 const baseJob = {
   job_id: "job-1",
   status: "PROCESSING",
+  job_alias: "Launch reel",
   source_language: "en",
   target_language: "fr",
   profile: "default",
@@ -133,6 +140,7 @@ const baseJob = {
   updated_at: "2026-05-07T00:00:00Z",
   speaker_count: 2,
   segment_count: 12,
+  original_video_duration_seconds: 125,
   estimated_dubbed_duration_seconds: 95,
   progress: {
     current_stage: "SPEAKER_REFINE",
@@ -451,9 +459,26 @@ describe("JobWorkspacePage", () => {
     approveWorkspaceTranscriptReviewMock.mockResolvedValue({ job_id: "job-1", checkpoint: "transcription", approved: true, approved_at: "2026-05-07T01:00:00Z" });
     approveWorkspaceTranslationReviewMock.mockResolvedValue({ job_id: "job-1", checkpoint: "translation", approved: true, approved_at: "2026-05-07T01:00:00Z" });
     approveWorkspaceVoiceReviewMock.mockResolvedValue({ job_id: "job-1", checkpoint: "voice", approved: true, approved_at: "2026-05-07T01:00:00Z" });
+    updateWorkspaceJobSummaryMock.mockImplementation(async (_jobId, payload) => ({
+      ...baseJob,
+      job_alias: payload.job_alias.trim() || null,
+    }));
 
     listCreditPacksMock.mockResolvedValue([]);
     getCreditWalletMock.mockResolvedValue(null);
+    getAccountWorkspaceMock.mockResolvedValue({
+      profile: {
+        account_key: "acct-1",
+        display_name: "Acceptance Demo",
+        default_source_language: "en",
+        default_target_language: "fr",
+        preferred_ui_locale: "en",
+        created_at: "2026-05-07T00:00:00Z",
+        updated_at: "2026-05-07T00:00:00Z",
+      },
+      recent_jobs: [],
+      saved_voices: [],
+    });
   });
 
   it("shows the studio step rail and media shell for studio jobs", async () => {
@@ -869,11 +894,25 @@ describe("JobWorkspacePage", () => {
     expect(await screen.findByText(/unlock summary/i)).toBeInTheDocument();
     expect(screen.getAllByText(/payment status/i).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/ready/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("link", { name: /download final video/i }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: /open final video/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /open mixed audio/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /download mixed audio/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "seg-1" })).toBeInTheDocument();
   });
 
   it("keeps non-studio jobs on the legacy workspace frame", async () => {
-    getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      mode: "instant",
+      progress: {
+        ...baseJob.progress,
+        current_stage: "AUDIO_EXTRACT",
+        current_action: "Extracting source audio",
+        completed_stages: [],
+        requires_review: false,
+      },
+    });
     getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });
 
     renderWithProviders(<JobWorkspacePage />, {
@@ -887,5 +926,247 @@ describe("JobWorkspacePage", () => {
     expect(screen.getByRole("heading", { name: /job summary/i })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /status and delivery/i })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /overview/i })).toBeInTheDocument();
+    expect(screen.getAllByText(/pipeline progress/i).length).toBeGreaterThan(0);
+    expect(screen.getByRole("progressbar", { name: /pipeline progress/i })).toHaveAttribute("value", "3");
+    expect(screen.getAllByText(/extracting source audio/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/review remaining/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /resume review/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /speakers/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /script/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /workbench/i })).not.toBeInTheDocument();
+  });
+
+  it("shows a live processing cue for instant-mode jobs while backend work is still running", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      mode: "instant",
+      progress: {
+        ...baseJob.progress,
+        current_stage: "DIARIZE",
+        current_status: "PROCESSING",
+        current_action: "Separating speakers",
+        completed_stages: ["AUDIO_EXTRACT", "SPEECH_ANALYZE"],
+        requires_review: false,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token"],
+    });
+
+    expect(await screen.findByText(/processing is still running/i)).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: /pipeline progress/i })).toHaveClass("processing");
+  });
+
+  it("forces instant-mode jobs back to preview when a studio-style tab is requested", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({ ...baseJob, mode: "instant" });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce({ ...baseJobDetail, mode: "instant" });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=speakers"],
+    });
+
+    expect(await screen.findByRole("heading", { name: /preview/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /speakers/i })).not.toBeInTheDocument();
+  });
+
+  it("shows a single pay button for locked instant-mode previews", async () => {
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      mode: "instant",
+      preview: {
+        status: "READY",
+        uri: "/preview-sample.mp4",
+        is_watermarked: true,
+      },
+      unlock: {
+        payment_status: "PENDING",
+        unlock_status: "LOCKED",
+        full_result_locked: true,
+      },
+      progress: {
+        ...baseJob.progress,
+        current_stage: "RENDER",
+        current_action: "Rendering preview",
+        completed_stages: ["AUDIO_EXTRACT", "SPEECH_ANALYZE", "DIARIZE", "ASR", "TRANSLATE", "TTS", "ALIGN", "MIX"],
+        requires_review: false,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce({
+      ...baseJobDetail,
+      mode: "instant",
+      preview_status: "READY",
+      preview_uri: "/preview-sample.mp4",
+      preview_is_watermarked: true,
+      full_result_locked: true,
+      assets: [{ asset_id: "preview-video", kind: "PREVIEW_VIDEO", uri: "/preview-sample.mp4" }],
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=preview"],
+    });
+
+    expect(await screen.findByRole("button", { name: /pay and unlock/i })).toBeInTheDocument();
+    expect(screen.getAllByText(/total charge/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/credits applied/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/amount due/i).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/next best action/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /resume review/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /confirm payment/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /open checkout/i })).not.toBeInTheDocument();
+  });
+
+  it("shows confirm and unlock when credits fully cover the job", async () => {
+    getWorkspaceJobMock.mockResolvedValue({
+      ...baseJob,
+      mode: "instant",
+      is_anonymous: false,
+      account_key: "acct-1",
+      preview: {
+        status: "READY",
+        uri: "/preview-sample.mp4",
+        is_watermarked: true,
+      },
+      quote: {
+        ...baseJob.quote,
+        available_credits: 5,
+        credits_applied: 1.43,
+        total_charge: 1.43,
+        amount_due: 0,
+      },
+      progress: {
+        ...baseJob.progress,
+        current_stage: "RENDER",
+        completed_stages: ["AUDIO_EXTRACT", "SPEECH_ANALYZE", "DIARIZE", "ASR", "TRANSLATE", "TTS", "ALIGN", "MIX"],
+        requires_review: false,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValue({
+      ...baseJobDetail,
+      mode: "instant",
+      account_key: "acct-1",
+      preview_status: "READY",
+      preview_uri: "/preview-sample.mp4",
+      preview_is_watermarked: true,
+      full_result_locked: true,
+      assets: [{ asset_id: "preview-video", kind: "PREVIEW_VIDEO", uri: "/preview-sample.mp4" }],
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=preview"],
+    });
+
+    const enoughCreditButtons = await screen.findAllByRole("button");
+    expect(enoughCreditButtons.some((button) => button.textContent?.includes("Confirm and unlock"))).toBe(true);
+    expect(screen.getAllByText(/credits applied/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/\$0\.00/).length).toBeGreaterThan(0);
+  });
+
+  it("shows full breakdown and confirm remainder when credits partially cover the job", async () => {
+    getWorkspaceJobMock.mockResolvedValue({
+      ...baseJob,
+      mode: "instant",
+      is_anonymous: false,
+      account_key: "acct-1",
+      preview: {
+        status: "READY",
+        uri: "/preview-sample.mp4",
+        is_watermarked: true,
+      },
+      quote: {
+        ...baseJob.quote,
+        available_credits: 1,
+        credits_applied: 1,
+        total_charge: 3.5,
+        amount_due: 2.5,
+        dubbing_charge: 3.5,
+      },
+      progress: {
+        ...baseJob.progress,
+        current_stage: "RENDER",
+        completed_stages: ["AUDIO_EXTRACT", "SPEECH_ANALYZE", "DIARIZE", "ASR", "TRANSLATE", "TTS", "ALIGN", "MIX"],
+        requires_review: false,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValue({
+      ...baseJobDetail,
+      mode: "instant",
+      account_key: "acct-1",
+      preview_status: "READY",
+      preview_uri: "/preview-sample.mp4",
+      preview_is_watermarked: true,
+      full_result_locked: true,
+      assets: [{ asset_id: "preview-video", kind: "PREVIEW_VIDEO", uri: "/preview-sample.mp4" }],
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=preview"],
+    });
+
+    const partialCreditButtons = await screen.findAllByRole("button");
+    expect(partialCreditButtons.some((button) => button.textContent?.includes("Confirm and pay remainder"))).toBe(true);
+    expect(screen.getAllByText(/total charge/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/credits applied/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/amount due/i).length).toBeGreaterThan(0);
+  });
+
+  it("renders the expanded summary and saves an edited job alias", async () => {
+    const user = userEvent.setup();
+
+    getWorkspaceJobMock.mockResolvedValueOnce({
+      ...baseJob,
+      mode: "instant",
+      preview: {
+        status: "READY",
+        uri: "/preview-sample.mp4",
+        is_watermarked: true,
+      },
+      unlock: {
+        payment_status: "PROCESSING",
+        unlock_status: "LOCKED",
+        full_result_locked: true,
+      },
+      quote: {
+        ...baseJob.quote,
+        credits_applied: 0.7,
+        total_charge: 1.2,
+        amount_due: 0.5,
+      },
+    });
+    getWorkspaceJobDetailMock.mockResolvedValueOnce({
+      ...baseJobDetail,
+      mode: "instant",
+      preview_status: "READY",
+      preview_uri: "/preview-sample.mp4",
+      preview_is_watermarked: true,
+      full_result_locked: true,
+      assets: [{ asset_id: "preview-video", kind: "PREVIEW_VIDEO", uri: "/preview-sample.mp4" }],
+    });
+
+    renderWithProviders(<JobWorkspacePage />, {
+      initialEntries: ["/jobs/job-1?access_token=token&tab=preview"],
+    });
+
+    expect(await screen.findByText("Launch reel")).toBeInTheDocument();
+    expect(screen.getByText(/job alias/i)).toBeInTheDocument();
+    expect(screen.getByText(/created at/i)).toBeInTheDocument();
+    expect(screen.getByText(/source language/i)).toBeInTheDocument();
+    expect(screen.getByText(/target language/i)).toBeInTheDocument();
+    expect(screen.getByText(/original video duration/i)).toBeInTheDocument();
+    expect(screen.getByText(/dubbed voice duration/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/credits applied/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/amount due/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/reserved/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/processing/i).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: /edit alias/i }));
+    const aliasInput = screen.getByLabelText(/job alias/i);
+    await user.clear(aliasInput);
+    await user.type(aliasInput, "Client cut");
+    await user.click(screen.getByRole("button", { name: /save alias/i }));
+
+    expect(updateWorkspaceJobSummaryMock).toHaveBeenCalledWith("job-1", { job_alias: "Client cut" }, "token");
+    expect(await screen.findByText("Client cut")).toBeInTheDocument();
   });
 });

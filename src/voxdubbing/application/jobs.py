@@ -3,9 +3,10 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from pathlib import Path
 from secrets import token_urlsafe
+from urllib.parse import urlencode
 from uuid import uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, selectinload
 
 from voxdubbing.application.pipeline import create_pipeline_run, ensure_task
@@ -50,8 +51,10 @@ from voxdubbing.domain.contracts import (
     VoiceReviewView,
     VoiceReviewSegmentView,
     VoiceReviewSpeakerView,
+    WorkspaceCheckoutConfirmRequest,
     WorkspaceCheckoutView,
     WorkspaceJobSettings,
+    WorkspaceJobSummaryUpdate,
     WorkspaceJobView,
 )
 from voxdubbing.domain.enums import (
@@ -369,11 +372,14 @@ def get_workspace_job_view(
         sum(max(0.0, segment.end_seconds - segment.start_seconds) for segment in job.segments), 3
     )
     quote = _build_workspace_quote(job, session=session, settings=settings)
+    job_alias = _job_alias(job)
+    original_video_duration_seconds = _original_video_duration_seconds(job, settings=settings)
 
     return WorkspaceJobView.model_validate(
         {
             "job_id": job.job_id,
             "status": job.status,
+            "job_alias": job_alias,
             "source_language": job.source_language,
             "target_language": job.target_language,
             "profile": job.profile,
@@ -387,6 +393,7 @@ def get_workspace_job_view(
             "updated_at": job.updated_at,
             "speaker_count": len(job.speakers),
             "segment_count": len(job.segments),
+            "original_video_duration_seconds": original_video_duration_seconds,
             "estimated_dubbed_duration_seconds": estimated_dubbed_duration_seconds,
             "progress": progress,
             "preview": preview,
@@ -394,6 +401,28 @@ def get_workspace_job_view(
             "quote": quote,
         }
     )
+
+
+def update_workspace_job_summary(
+    session: Session,
+    job_id: str,
+    summary_update: WorkspaceJobSummaryUpdate,
+    *,
+    settings: Settings | None = None,
+) -> WorkspaceJobView | None:
+    job = session.get(Job, job_id)
+    if job is None:
+        return None
+    presentation = _ensure_job_presentation_state(session, job)
+    metadata = dict(presentation.metadata_json or {})
+    alias = summary_update.job_alias.strip()
+    if alias:
+        metadata["job_alias"] = alias
+    else:
+        metadata.pop("job_alias", None)
+    presentation.metadata_json = metadata
+    session.commit()
+    return get_workspace_job_view(session, job_id, access_token=presentation.access_token, settings=settings)
 
 
 def get_workspace_job_settings(session: Session, job_id: str) -> WorkspaceJobSettings | None:
@@ -1146,18 +1175,23 @@ def start_workspace_job_checkout(
     presentation = _ensure_job_presentation_state(session, job)
 
     quote = _build_workspace_quote(job, session=session, settings=settings)
-    provider = payment_provider
-    wallet = _wallet_for_job(session, job, currency=quote["currency"])
+    settlement_mode = _workspace_checkout_settlement_mode(
+        total_charge=quote["total_charge"],
+        credits_applied=quote["credits_applied"],
+    )
+    latest_attempt = _latest_payment_attempt(job)
     if presentation.unlock_status == UnlockStatus.UNLOCKED.value:
-        latest_attempt = _latest_payment_attempt(job)
         return WorkspaceCheckoutView.model_validate(
             {
                 "job_id": job_id,
                 "payment_status": presentation.payment_status,
                 "unlock_status": presentation.unlock_status,
                 "amount_due": quote["amount_due"],
+                "total_charge": quote["total_charge"],
+                "credits_applied": quote["credits_applied"],
                 "currency": quote["currency"],
                 "checkout_state": "unlocked",
+                "settlement_mode": _payment_attempt_settlement_mode(latest_attempt, settlement_mode),
                 "provider": latest_attempt.provider if latest_attempt else "stripe_checkout",
                 "checkout_reference": latest_attempt.provider_reference if latest_attempt else None,
                 "checkout_url": (latest_attempt.metadata_json or {}).get("checkout_url") if latest_attempt else None,
@@ -1165,16 +1199,128 @@ def start_workspace_job_checkout(
             }
         )
 
-    if quote["amount_due"] <= 0:
+    if latest_attempt is not None and latest_attempt.status == PaymentStatus.PROCESSING.value:
+        attempt_total_charge, attempt_credits_applied = _payment_attempt_checkout_amounts(latest_attempt)
+        return WorkspaceCheckoutView.model_validate(
+            {
+                "job_id": job_id,
+                "payment_status": presentation.payment_status,
+                "unlock_status": presentation.unlock_status,
+                "amount_due": latest_attempt.amount_due,
+                "total_charge": attempt_total_charge,
+                "credits_applied": attempt_credits_applied,
+                "currency": quote["currency"],
+                "checkout_state": "awaiting_payment",
+                "settlement_mode": _payment_attempt_settlement_mode(latest_attempt, settlement_mode),
+                "provider": latest_attempt.provider,
+                "checkout_reference": latest_attempt.provider_reference,
+                "checkout_url": (latest_attempt.metadata_json or {}).get("checkout_url"),
+                "message": "Checkout already in progress. Confirm payment to unlock the full result.",
+            }
+        )
+
+    return WorkspaceCheckoutView.model_validate(
+        {
+            "job_id": job_id,
+            "payment_status": presentation.payment_status,
+            "unlock_status": presentation.unlock_status,
+            "amount_due": quote["amount_due"],
+            "total_charge": quote["total_charge"],
+            "credits_applied": quote["credits_applied"],
+            "currency": quote["currency"],
+            "checkout_state": "confirmation_required",
+            "settlement_mode": settlement_mode,
+            "provider": payment_provider.provider_name if payment_provider is not None else "stripe_checkout",
+            "checkout_reference": None,
+            "checkout_url": None,
+            "message": "Confirm payment to unlock the full result.",
+        }
+    )
+
+
+def confirm_workspace_job_checkout(
+    session: Session,
+    job_id: str,
+    request: WorkspaceCheckoutConfirmRequest,
+    *,
+    settings: Settings,
+    payment_provider: PaymentProvider | None = None,
+) -> WorkspaceCheckoutView | None:
+    job = session.scalar(
+        select(Job)
+        .where(Job.job_id == job_id)
+        .options(
+            selectinload(Job.presentation_state),
+            selectinload(Job.configs),
+            selectinload(Job.payment_attempts),
+            selectinload(Job.speakers),
+            selectinload(Job.segments),
+        )
+    )
+    if job is None:
+        return None
+    presentation = _ensure_job_presentation_state(session, job)
+
+    quote = _build_workspace_quote(job, session=session, settings=settings)
+    credits_applied = quote["credits_applied"] if request.use_credits else 0.0
+    amount_due = round(max(quote["total_charge"] - credits_applied, 0.0), 2)
+    settlement_mode = _workspace_checkout_settlement_mode(
+        total_charge=quote["total_charge"],
+        credits_applied=credits_applied,
+    )
+    latest_attempt = _latest_payment_attempt(job)
+    if presentation.unlock_status == UnlockStatus.UNLOCKED.value:
+        return WorkspaceCheckoutView.model_validate(
+            {
+                "job_id": job_id,
+                "payment_status": presentation.payment_status,
+                "unlock_status": presentation.unlock_status,
+                "amount_due": 0.0,
+                "total_charge": quote["total_charge"],
+                "credits_applied": credits_applied,
+                "currency": quote["currency"],
+                "checkout_state": "unlocked",
+                "settlement_mode": _payment_attempt_settlement_mode(latest_attempt, settlement_mode),
+                "provider": latest_attempt.provider if latest_attempt else "stripe_checkout",
+                "checkout_reference": latest_attempt.provider_reference if latest_attempt else None,
+                "checkout_url": (latest_attempt.metadata_json or {}).get("checkout_url") if latest_attempt else None,
+                "message": "Job is already unlocked.",
+            }
+        )
+    if latest_attempt is not None and latest_attempt.status == PaymentStatus.PROCESSING.value:
+        attempt_total_charge, attempt_credits_applied = _payment_attempt_checkout_amounts(latest_attempt)
+        return WorkspaceCheckoutView.model_validate(
+            {
+                "job_id": job_id,
+                "payment_status": presentation.payment_status,
+                "unlock_status": presentation.unlock_status,
+                "amount_due": latest_attempt.amount_due,
+                "total_charge": attempt_total_charge,
+                "credits_applied": attempt_credits_applied,
+                "currency": quote["currency"],
+                "checkout_state": "awaiting_payment",
+                "settlement_mode": _payment_attempt_settlement_mode(latest_attempt, settlement_mode),
+                "provider": latest_attempt.provider,
+                "checkout_reference": latest_attempt.provider_reference,
+                "checkout_url": (latest_attempt.metadata_json or {}).get("checkout_url"),
+                "message": "Checkout already in progress. Confirm payment to unlock the full result.",
+            }
+        )
+
+    wallet = _wallet_for_job(session, job, currency=quote["currency"])
+    if amount_due <= 0:
         payment_id = str(uuid4())
         reserved_credits = _reserve_wallet_credits(
             session,
             wallet=wallet,
-            amount=quote["credits_applied"],
+            amount=credits_applied,
             job_id=job_id,
             payment_id=payment_id,
-            reason="checkout_auto_unlock",
+            reason="checkout_confirm_wallet_only",
         )
+        if credits_applied > 0 and reserved_credits < credits_applied:
+            session.rollback()
+            raise ValueError("Available credits changed. Refresh checkout and confirm again.")
         payment_attempt = PaymentAttempt(
             payment_id=payment_id,
             job_id=job_id,
@@ -1184,8 +1330,11 @@ def start_workspace_job_checkout(
             amount_due=0.0,
             currency=quote["currency"],
             metadata_json={
-                "settlement_reason": "no_payment_required",
+                "settlement_reason": "wallet_confirmation",
                 "reserved_credits": reserved_credits,
+                "total_charge": quote["total_charge"],
+                "credits_applied": credits_applied,
+                "settlement_mode": settlement_mode,
             },
             settled_at=now_utc(),
         )
@@ -1195,15 +1344,16 @@ def start_workspace_job_checkout(
                 wallet=wallet,
                 payment_attempt=payment_attempt,
                 amount=reserved_credits,
-                reason="checkout_auto_unlock",
+                reason="checkout_confirm_wallet_only",
             )
         session.add(payment_attempt)
         presentation.payment_status = PaymentStatus.PAID.value
         presentation.unlock_status = UnlockStatus.UNLOCKED.value
         presentation.metadata_json = {
             **(presentation.metadata_json or {}),
+            "payment_completed_at": now_utc().isoformat(),
             "unlocked_at": now_utc().isoformat(),
-            "unlock_reason": "no_payment_required",
+            "unlock_reason": "wallet_confirmation",
         }
         session.commit()
         return WorkspaceCheckoutView.model_validate(
@@ -1211,44 +1361,37 @@ def start_workspace_job_checkout(
                 "job_id": job_id,
                 "payment_status": presentation.payment_status,
                 "unlock_status": presentation.unlock_status,
-                "amount_due": quote["amount_due"],
+                "amount_due": 0.0,
+                "total_charge": quote["total_charge"],
+                "credits_applied": credits_applied,
                 "currency": quote["currency"],
                 "checkout_state": "unlocked",
+                "settlement_mode": settlement_mode,
                 "provider": payment_attempt.provider,
                 "checkout_reference": payment_attempt.provider_reference,
                 "checkout_url": None,
-                "message": "No payment required. Job unlocked immediately.",
+                "message": "Credits confirmed. Full result is now unlocked.",
             }
         )
 
-    existing_attempt = _latest_payment_attempt(job)
-    if existing_attempt is not None and existing_attempt.status == PaymentStatus.PROCESSING.value:
-        return WorkspaceCheckoutView.model_validate(
-            {
-                "job_id": job_id,
-                "payment_status": presentation.payment_status,
-                "unlock_status": presentation.unlock_status,
-                "amount_due": quote["amount_due"],
-                "currency": quote["currency"],
-                "checkout_state": "awaiting_payment",
-                "provider": existing_attempt.provider,
-                "checkout_reference": existing_attempt.provider_reference,
-                "checkout_url": (existing_attempt.metadata_json or {}).get("checkout_url"),
-                "message": "Checkout already in progress. Confirm payment to unlock the full result.",
-            }
-        )
-
+    provider = payment_provider
     if provider is None:
-        raise ValueError("Payment provider is required for checkout.")
+        raise ValueError("Payment provider is required for checkout confirmation.")
+    checkout_query_base = {"tab": "preview"}
+    if presentation.is_anonymous and presentation.access_token:
+        checkout_query_base["access_token"] = presentation.access_token
     checkout_session = provider.create_checkout_session(
         job_id=job_id,
-        amount_due=quote["amount_due"],
+        amount_due=amount_due,
         currency=quote["currency"],
         success_url=(
             f"{settings.app_base_url.rstrip('/')}/jobs/{job_id}"
-            "?tab=preview&checkout=success&session_id={CHECKOUT_SESSION_ID}"
+            f"?{urlencode({**checkout_query_base, 'checkout': 'success', 'session_id': '{CHECKOUT_SESSION_ID}'})}"
         ),
-        cancel_url=f"{settings.app_base_url.rstrip('/')}/jobs/{job_id}?tab=preview&checkout=cancelled",
+        cancel_url=(
+            f"{settings.app_base_url.rstrip('/')}/jobs/{job_id}"
+            f"?{urlencode({**checkout_query_base, 'checkout': 'cancelled'})}"
+        ),
         metadata={"job_id": job_id},
     )
     checkout_reference = checkout_session.provider_reference
@@ -1257,21 +1400,27 @@ def start_workspace_job_checkout(
     reserved_credits = _reserve_wallet_credits(
         session,
         wallet=wallet,
-        amount=quote["credits_applied"],
+        amount=credits_applied,
         job_id=job_id,
         payment_id=payment_id,
-        reason="checkout_reserve",
+        reason="checkout_confirm_reserve",
     )
+    if credits_applied > 0 and reserved_credits < credits_applied:
+        session.rollback()
+        raise ValueError("Available credits changed. Refresh checkout and confirm again.")
     payment_attempt = PaymentAttempt(
         payment_id=payment_id,
         job_id=job_id,
         provider=checkout_session.provider,
         provider_reference=checkout_reference,
         status=PaymentStatus.PROCESSING.value,
-        amount_due=quote["amount_due"],
+        amount_due=amount_due,
         currency=quote["currency"],
         metadata_json={
             "checkout_url": checkout_url,
+            "credits_applied": credits_applied,
+            "total_charge": quote["total_charge"],
+            "settlement_mode": settlement_mode,
             "reserved_credits": reserved_credits,
             **checkout_session.metadata,
         },
@@ -1282,7 +1431,7 @@ def start_workspace_job_checkout(
             wallet=wallet,
             payment_attempt=payment_attempt,
             amount=reserved_credits,
-            reason="checkout_reserve",
+            reason="checkout_confirm_reserve",
         )
     session.add(payment_attempt)
     presentation.payment_status = PaymentStatus.PROCESSING.value
@@ -1297,9 +1446,12 @@ def start_workspace_job_checkout(
             "job_id": job_id,
             "payment_status": presentation.payment_status,
             "unlock_status": presentation.unlock_status,
-            "amount_due": quote["amount_due"],
+            "amount_due": amount_due,
+            "total_charge": quote["total_charge"],
+            "credits_applied": credits_applied,
             "currency": quote["currency"],
             "checkout_state": "awaiting_payment",
+            "settlement_mode": settlement_mode,
             "provider": payment_attempt.provider,
             "checkout_reference": checkout_reference,
             "checkout_url": checkout_url,
@@ -1437,12 +1589,16 @@ def _settle_payment_event(session: Session, event: PaymentWebhookEvent) -> Payme
 
     if event.event_type in {"checkout.session.expired", "payment_intent.payment_failed"}:
         released_credits = _release_reserved_credits(session, payment_attempt)
+        failure_metadata = dict(payment_attempt.metadata_json or {})
         payment_attempt.status = PaymentStatus.FAILED.value
         payment_attempt.metadata_json = {
-            **metadata,
+            **failure_metadata,
             "last_event_type": event.event_type,
             "last_event_payload": event.payload,
-            "released_credits": released_credits,
+            "released_credits": max(
+                round(float(failure_metadata.get("released_credits") or 0.0), 2),
+                released_credits,
+            ),
         }
         if payment_attempt.job is not None:
             presentation = _ensure_job_presentation_state(session, payment_attempt.job)
@@ -1502,6 +1658,8 @@ def _build_workspace_checkout_view(payment_attempt: PaymentAttempt, event_type: 
     if job is None or job.presentation_state is None:
         raise ValueError("Workspace checkout view requires a job payment attempt.")
     presentation = job.presentation_state
+    total_charge, credits_applied = _payment_attempt_checkout_amounts(payment_attempt)
+    settlement_mode = _payment_attempt_settlement_mode(payment_attempt)
     if payment_attempt.status == PaymentStatus.PAID.value:
         return WorkspaceCheckoutView.model_validate(
             {
@@ -1509,8 +1667,11 @@ def _build_workspace_checkout_view(payment_attempt: PaymentAttempt, event_type: 
                 "payment_status": presentation.payment_status,
                 "unlock_status": presentation.unlock_status,
                 "amount_due": 0.0,
+                "total_charge": total_charge,
+                "credits_applied": credits_applied,
                 "currency": payment_attempt.currency,
                 "checkout_state": "unlocked",
+                "settlement_mode": settlement_mode,
                 "provider": payment_attempt.provider,
                 "checkout_reference": payment_attempt.provider_reference,
                 "checkout_url": (payment_attempt.metadata_json or {}).get("checkout_url"),
@@ -1524,8 +1685,11 @@ def _build_workspace_checkout_view(payment_attempt: PaymentAttempt, event_type: 
                 "payment_status": presentation.payment_status,
                 "unlock_status": presentation.unlock_status,
                 "amount_due": payment_attempt.amount_due,
+                "total_charge": total_charge,
+                "credits_applied": credits_applied,
                 "currency": payment_attempt.currency,
                 "checkout_state": "failed",
+                "settlement_mode": settlement_mode,
                 "provider": payment_attempt.provider,
                 "checkout_reference": payment_attempt.provider_reference,
                 "checkout_url": (payment_attempt.metadata_json or {}).get("checkout_url"),
@@ -1538,8 +1702,11 @@ def _build_workspace_checkout_view(payment_attempt: PaymentAttempt, event_type: 
             "payment_status": presentation.payment_status,
             "unlock_status": presentation.unlock_status,
             "amount_due": payment_attempt.amount_due,
+            "total_charge": total_charge,
+            "credits_applied": credits_applied,
             "currency": payment_attempt.currency,
             "checkout_state": "ignored",
+            "settlement_mode": settlement_mode,
             "provider": payment_attempt.provider,
             "checkout_reference": payment_attempt.provider_reference,
             "checkout_url": (payment_attempt.metadata_json or {}).get("checkout_url"),
@@ -1548,7 +1715,52 @@ def _build_workspace_checkout_view(payment_attempt: PaymentAttempt, event_type: 
     )
 
 
+def _workspace_checkout_settlement_mode(*, total_charge: float, credits_applied: float) -> str:
+    if total_charge <= 0 or credits_applied >= total_charge:
+        return "wallet_only"
+    if credits_applied > 0:
+        return "wallet_plus_stripe"
+    return "stripe_only"
+
+
+def _payment_attempt_checkout_amounts(payment_attempt: PaymentAttempt) -> tuple[float, float]:
+    metadata = dict(payment_attempt.metadata_json or {})
+    credits_applied = round(float(metadata.get("credits_applied") or metadata.get("reserved_credits") or 0.0), 2)
+    total_charge = round(
+        float(metadata.get("total_charge") or round(payment_attempt.amount_due + credits_applied, 2)),
+        2,
+    )
+    return total_charge, credits_applied
+
+
+def _payment_attempt_settlement_mode(
+    payment_attempt: PaymentAttempt | None,
+    fallback: str | None = None,
+) -> str | None:
+    if payment_attempt is None:
+        return fallback
+    metadata = dict(payment_attempt.metadata_json or {})
+    settlement_mode = str(metadata.get("settlement_mode") or "").strip()
+    return settlement_mode or fallback
+
+
 def _build_workspace_quote(job: Job, *, session: Session | None = None, settings: Settings | None) -> dict:
+    frozen_quote = _frozen_workspace_quote_snapshot(job)
+    if frozen_quote is not None:
+        available_credits, credits_applied = _credit_position_for_job(
+            session,
+            job,
+            currency=frozen_quote["currency"],
+            total_charge=frozen_quote["total_charge"],
+            settings=settings,
+        )
+        return {
+            **frozen_quote,
+            "available_credits": available_credits,
+            "credits_applied": credits_applied,
+            "amount_due": round(max(frozen_quote["total_charge"] - credits_applied, 0.0), 2),
+        }
+
     pricing_settings = settings
     job_config = job.configs[0].config_json if job.configs else {}
     dub_scope_mode = str(job_config.get("dub_scope_mode", "all"))
@@ -1571,18 +1783,25 @@ def _build_workspace_quote(job: Job, *, session: Session | None = None, settings
     currency = pricing_settings.billing_currency if pricing_settings else "USD"
     dubbing_rate = pricing_settings.billing_dubbing_rate_per_minute if pricing_settings else 2.4
     clone_rate = pricing_settings.billing_clone_rate_per_speaker if pricing_settings else 4.0
-    dubbing_charge = round((dubbed_duration_seconds / 60.0) * dubbing_rate, 2)
+    minimum_charge = pricing_settings.billing_minimum_charge if pricing_settings else 0.5
+    raw_dubbing_charge = round((dubbed_duration_seconds / 60.0) * dubbing_rate, 2)
+    dubbing_charge = _stabilize_small_dubbing_charge(
+        raw_dubbing_charge,
+        cloned_speaker_count=cloned_speaker_count,
+    )
     cloning_charge = round(cloned_speaker_count * clone_rate, 2)
     total_charge = round(dubbing_charge + cloning_charge, 2)
+    if total_charge > 0:
+        total_charge = round(max(total_charge, minimum_charge), 2)
     available_credits, credits_applied = _credit_position_for_job(
         session,
         job,
         currency=currency,
         total_charge=total_charge,
+        settings=settings,
     )
     amount_due = round(max(total_charge - credits_applied, 0.0), 2)
-
-    return {
+    quote = {
         "currency": currency,
         "pricing_stage": "refined" if billed_segments else "estimated",
         "dubbed_duration_seconds": dubbed_duration_seconds,
@@ -1594,6 +1813,55 @@ def _build_workspace_quote(job: Job, *, session: Session | None = None, settings
         "total_charge": total_charge,
         "amount_due": amount_due,
     }
+    _freeze_workspace_quote_snapshot_if_needed(session, job, quote)
+    return quote
+
+
+def _stabilize_small_dubbing_charge(raw_dubbing_charge: float, *, cloned_speaker_count: int) -> float:
+    if cloned_speaker_count > 0 or raw_dubbing_charge <= 0 or raw_dubbing_charge >= 1.0:
+        return raw_dubbing_charge
+    return round(round(raw_dubbing_charge / 0.05) * 0.05, 2)
+
+
+def _frozen_workspace_quote_snapshot(job: Job) -> dict | None:
+    presentation = job.presentation_state
+    if presentation is None:
+        return None
+    metadata = dict(presentation.metadata_json or {})
+    snapshot = dict(metadata.get("billing_quote_snapshot") or {})
+    quote = snapshot.get("quote")
+    if not isinstance(quote, dict):
+        return None
+    return dict(quote)
+
+
+def _freeze_workspace_quote_snapshot_if_needed(
+    session: Session | None,
+    job: Job,
+    quote: dict[str, float | int | str],
+) -> None:
+    if session is None or quote.get("pricing_stage") != "refined":
+        return
+    presentation = job.presentation_state
+    if presentation is None or presentation.mode != JobMode.INSTANT.value:
+        return
+    metadata = dict(presentation.metadata_json or {})
+    if isinstance((metadata.get("billing_quote_snapshot") or {}).get("quote"), dict):
+        return
+    metadata["billing_quote_snapshot"] = {
+        "quote": {
+            "currency": quote["currency"],
+            "pricing_stage": quote["pricing_stage"],
+            "dubbed_duration_seconds": quote["dubbed_duration_seconds"],
+            "cloned_speaker_count": quote["cloned_speaker_count"],
+            "dubbing_charge": quote["dubbing_charge"],
+            "cloning_charge": quote["cloning_charge"],
+            "total_charge": quote["total_charge"],
+        },
+        "frozen_at": now_utc().isoformat(),
+    }
+    presentation.metadata_json = metadata
+    session.commit()
 
 
 def _credit_pack_by_id(settings: Settings, pack_id: str) -> CreditPackView | None:
@@ -2748,13 +3016,22 @@ def _preferred_source_text(segment: Segment) -> str | None:
 
 
 def _build_preview_state(assets: list[MediaAsset], presentation: JobPresentationState | None) -> dict:
+    preview_video = _latest_asset_of_kind(assets, AssetKind.PREVIEW_VIDEO.value)
     final_video = _latest_asset_of_kind(assets, AssetKind.FINAL_VIDEO.value)
-    if final_video is not None:
+    unlocked = presentation is None or presentation.unlock_status == UnlockStatus.UNLOCKED.value
+    if unlocked and final_video is not None:
         return {
             "status": PreviewStatus.READY.value,
             "asset_id": final_video.asset_id,
             "uri": final_video.uri,
-            "is_watermarked": bool((presentation.metadata_json if presentation else {}).get("preview_is_watermarked", False)),
+            "is_watermarked": False,
+        }
+    if preview_video is not None:
+        return {
+            "status": PreviewStatus.READY.value,
+            "asset_id": preview_video.asset_id,
+            "uri": preview_video.uri,
+            "is_watermarked": True,
         }
     mixed_audio = _latest_asset_of_kind(assets, AssetKind.MIXED_AUDIO.value)
     if mixed_audio is not None:
@@ -2785,6 +3062,37 @@ def _latest_payment_attempt(job: Job) -> PaymentAttempt | None:
     return sorted(job.payment_attempts, key=lambda payment: payment.created_at)[-1]
 
 
+def _job_alias(job: Job) -> str | None:
+    presentation = job.presentation_state
+    if presentation is None:
+        return None
+    alias = str((presentation.metadata_json or {}).get("job_alias") or "").strip()
+    return alias or None
+
+
+def _original_video_duration_seconds(job: Job, *, settings: Settings | None = None) -> float | None:
+    for kind in (AssetKind.INPUT_VIDEO.value, AssetKind.SOURCE_AUDIO.value):
+        asset = _latest_asset_of_kind(job.assets, kind)
+        if asset is None:
+            continue
+        metadata = dict(asset.metadata_json or {})
+        duration = metadata.get("duration_seconds")
+        if duration is not None:
+            try:
+                return round(float(duration), 3)
+            except (TypeError, ValueError):
+                pass
+        if kind != AssetKind.INPUT_VIDEO.value or settings is None:
+            continue
+        try:
+            storage = LocalObjectStorage(settings.storage_root)
+            input_path = storage.uri_to_path(asset.uri)
+            return round(probe_duration_seconds(input_path, ffprobe_path=settings.ffprobe_path), 3)
+        except Exception:
+            return None
+    return None
+
+
 def _studio_diarization_review_confirmed(job: Job) -> bool:
     review_asset = _latest_asset_of_kind(job.assets, AssetKind.DIARIZATION_REVIEW.value)
     if review_asset is None:
@@ -2810,19 +3118,53 @@ def _credit_position_for_job(
     *,
     currency: str,
     total_charge: float,
+    settings: Settings | None = None,
 ) -> tuple[float, float]:
     wallet_balance = _available_credits_for_job(session, job, currency=currency)
     latest_attempt = _latest_payment_attempt(job)
     if latest_attempt is None:
-        return wallet_balance, round(min(wallet_balance, total_charge), 2)
+        return wallet_balance, _recommended_checkout_credits_applied(
+            wallet_balance,
+            total_charge,
+            settings=settings,
+        )
     reserved_credits = _reserved_credits_for_job(job)
     if latest_attempt.status == PaymentStatus.PROCESSING.value:
-        visible_available = round(wallet_balance + reserved_credits, 2)
-        return visible_available, round(min(visible_available, total_charge), 2)
+        return wallet_balance, round(min(reserved_credits, total_charge), 2)
     if latest_attempt.status == PaymentStatus.PAID.value:
         applied = round(min(reserved_credits, total_charge), 2)
         return wallet_balance, applied
-    return wallet_balance, round(min(wallet_balance, total_charge), 2)
+    return wallet_balance, _recommended_checkout_credits_applied(
+        wallet_balance,
+        total_charge,
+        settings=settings,
+    )
+
+
+def _recommended_checkout_credits_applied(
+    wallet_balance: float,
+    total_charge: float,
+    *,
+    settings: Settings | None = None,
+) -> float:
+    credits_applied = round(min(wallet_balance, total_charge), 2)
+    if credits_applied <= 0 or total_charge <= 0:
+        return 0.0
+    if wallet_balance >= total_charge:
+        return credits_applied
+    minimum_amount_due = _minimum_provider_amount_due(settings)
+    current_amount_due = round(max(total_charge - credits_applied, 0.0), 2)
+    if 0 < current_amount_due < minimum_amount_due:
+        return round(max(total_charge - minimum_amount_due, 0.0), 2)
+    return credits_applied
+
+
+def _minimum_provider_amount_due(settings: Settings | None) -> float:
+    if settings is None:
+        return 0.5
+    if settings.payment_provider not in {"stripe", "mock_stripe"}:
+        return 0.0
+    return round(max(settings.billing_minimum_charge, 0.5), 2)
 
 
 def _available_credits_for_job(session: Session | None, job: Job, *, currency: str) -> float:
@@ -2857,10 +3199,21 @@ def _reserve_wallet_credits(
 ) -> float:
     if wallet is None:
         return 0.0
-    reserve_amount = round(min(max(wallet.balance, 0.0), max(amount, 0.0)), 2)
+    reserve_amount = round(max(amount, 0.0), 2)
     if reserve_amount <= 0:
         return 0.0
-    wallet.balance = round(wallet.balance - reserve_amount, 2)
+    result = session.execute(
+        update(CreditWallet)
+        .where(
+            CreditWallet.wallet_id == wallet.wallet_id,
+            CreditWallet.balance >= reserve_amount,
+        )
+        .values(balance=CreditWallet.balance - reserve_amount)
+    )
+    if (result.rowcount or 0) <= 0:
+        session.refresh(wallet)
+        return 0.0
+    session.refresh(wallet)
     session.add(
         CreditLedgerEntry(
             entry_id=str(uuid4()),
@@ -3339,7 +3692,7 @@ def _invalidate_job_preview_outputs(session: Session, job: Job) -> None:
     for asset in session.scalars(
         select(MediaAsset).where(
             MediaAsset.job_id == job.job_id,
-            MediaAsset.kind.in_([AssetKind.MIXED_AUDIO.value, AssetKind.FINAL_VIDEO.value]),
+            MediaAsset.kind.in_([AssetKind.MIXED_AUDIO.value, AssetKind.FINAL_VIDEO.value, AssetKind.PREVIEW_VIDEO.value]),
         )
     ).all():
         session.delete(asset)

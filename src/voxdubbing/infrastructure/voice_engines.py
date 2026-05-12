@@ -10,6 +10,7 @@ from urllib import error, request
 from uuid import uuid4
 
 from voxdubbing.infrastructure.media import build_stub_wav_bytes
+from voxdubbing.infrastructure.fish_audio_models import FISH_AUDIO_DEFAULT_HEADERS
 from voxdubbing.infrastructure.settings import Settings
 
 
@@ -591,6 +592,7 @@ class FishAudioVoiceEngine(VoiceEngine):
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": "application/json",
                 "model": model,
+                **FISH_AUDIO_DEFAULT_HEADERS,
             },
             method="POST",
         )
@@ -618,6 +620,7 @@ class FishAudioVoiceEngine(VoiceEngine):
             headers={
                 "Authorization": f"Bearer {self._api_key}",
                 "Content-Type": content_type,
+                **FISH_AUDIO_DEFAULT_HEADERS,
             },
             method="POST",
         )

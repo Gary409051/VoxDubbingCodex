@@ -28,6 +28,7 @@ import type {
   SegmentWorkbenchView,
   SavedVoiceView,
   WorkspaceJobSettings,
+  WorkspaceJobSummaryUpdate,
   WorkspaceJobView,
 } from "../types";
 
@@ -191,12 +192,48 @@ export async function updateWorkspaceJobSettings(
   return response.json();
 }
 
+export async function updateWorkspaceJobSummary(
+  jobId: string,
+  payload: WorkspaceJobSummaryUpdate,
+  accessToken?: string | null,
+): Promise<WorkspaceJobView> {
+  const response = await fetch(withAccessToken(`/workspace/jobs/${jobId}/summary`, accessToken).toString(), {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to update job summary (${response.status})`);
+  }
+  return normalizeWorkspaceJob(await response.json());
+}
+
 export async function startWorkspaceCheckout(jobId: string, accessToken?: string | null): Promise<WorkspaceCheckoutView> {
   const response = await fetch(withAccessToken(`/workspace/jobs/${jobId}/checkout`, accessToken).toString(), {
     method: "POST",
   });
   if (!response.ok) {
     throw new Error(`Failed to start checkout (${response.status})`);
+  }
+  return response.json();
+}
+
+export async function confirmWorkspaceCheckout(
+  jobId: string,
+  payload: { use_credits: boolean },
+  accessToken?: string | null,
+): Promise<WorkspaceCheckoutView> {
+  const response = await fetch(withAccessToken(`/workspace/jobs/${jobId}/checkout/confirm`, accessToken).toString(), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`Failed to confirm checkout (${response.status})`);
   }
   return response.json();
 }

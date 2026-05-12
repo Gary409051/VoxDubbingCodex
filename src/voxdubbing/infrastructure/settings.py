@@ -119,9 +119,12 @@ class Settings:
     minimaxi_api_key: str | None
     minimaxi_api_base_url: str
     minimaxi_model: str
+    google_cloud_translate_api_key: str | None
+    google_cloud_translate_api_base_url: str
     billing_currency: str
     billing_dubbing_rate_per_minute: float
     billing_clone_rate_per_speaker: float
+    billing_minimum_charge: float
     billing_credit_packs: tuple[str, ...]
     payment_provider: str
     app_base_url: str
@@ -270,9 +273,18 @@ def load_settings() -> Settings:
     minimaxi_api_key = os.getenv("VOXDUBBING_MINIMAXI_API_KEY") or os.getenv("MINIMAXI_API_KEY")
     minimaxi_api_base_url = os.getenv("VOXDUBBING_MINIMAXI_API_BASE_URL", "https://api.minimaxi.com/v1")
     minimaxi_model = os.getenv("VOXDUBBING_MINIMAXI_MODEL", "MiniMax-M2.7")
+    google_cloud_translate_api_key = (
+        os.getenv("VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_KEY")
+        or os.getenv("GOOGLE_CLOUD_TRANSLATE_API_KEY")
+    )
+    google_cloud_translate_api_base_url = os.getenv(
+        "VOXDUBBING_GOOGLE_CLOUD_TRANSLATE_API_BASE_URL",
+        "https://translation.googleapis.com",
+    )
     billing_currency = os.getenv("VOXDUBBING_BILLING_CURRENCY", "USD").upper()
     billing_dubbing_rate_per_minute = float(os.getenv("VOXDUBBING_BILLING_DUBBING_RATE_PER_MINUTE", "1.79"))
     billing_clone_rate_per_speaker = float(os.getenv("VOXDUBBING_BILLING_CLONE_RATE_PER_SPEAKER", "3.99"))
+    billing_minimum_charge = float(os.getenv("VOXDUBBING_BILLING_MINIMUM_CHARGE", "0.50"))
     billing_credit_packs = _parse_semicolon_env(
         os.getenv(
             "VOXDUBBING_BILLING_CREDIT_PACKS",
@@ -384,9 +396,12 @@ def load_settings() -> Settings:
         minimaxi_api_key=minimaxi_api_key,
         minimaxi_api_base_url=minimaxi_api_base_url,
         minimaxi_model=minimaxi_model,
+        google_cloud_translate_api_key=google_cloud_translate_api_key,
+        google_cloud_translate_api_base_url=google_cloud_translate_api_base_url,
         billing_currency=billing_currency,
         billing_dubbing_rate_per_minute=billing_dubbing_rate_per_minute,
         billing_clone_rate_per_speaker=billing_clone_rate_per_speaker,
+        billing_minimum_charge=billing_minimum_charge,
         billing_credit_packs=billing_credit_packs,
         payment_provider=payment_provider,
         app_base_url=app_base_url,

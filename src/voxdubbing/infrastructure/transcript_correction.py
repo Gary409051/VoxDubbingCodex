@@ -449,6 +449,8 @@ def build_transcript_corrector(settings: Settings) -> TranscriptCorrector:
         return MiniMaxiTranscriptCorrector(settings)
     if provider == "openai":
         return StubTranscriptCorrector()
+    if provider == "google_cloud":
+        return StubTranscriptCorrector()
     if provider == "auto":
         if settings.minimaxi_api_key:
             return MiniMaxiTranscriptCorrector(settings)
